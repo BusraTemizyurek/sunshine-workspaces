@@ -126,8 +126,10 @@ only creates, hibernates, resumes and destroys boxes; everything else
   claim. The web UI renders that log as the transcript.
 - A namespace's `agent` picks the CLI: Copilot CLI (default) or Claude Code
   (`claude -p … --dangerously-skip-permissions`, `--session-id` then
-  `--resume`, authenticated with a Claude subscription's
-  `CLAUDE_CODE_OAUTH_TOKEN`). The service passes it to the box as
+  `--resume`, authenticated with a Claude subscription's OAuth token: the
+  namespace's `agent.token`, else the server's `CLAUDE_CODE_OAUTH_TOKEN`; the
+  host hands it to the CLI on a pipe, never in its env). The service passes
+  the agent to the box as
   `WORKSPACES_AGENT`. Whichever CLI it is, the host (root) runs it as the
   image's non-root `agent` user, so the agent can't read the host's box
   token. The web UI doesn't render Claude's session

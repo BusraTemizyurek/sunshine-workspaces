@@ -408,8 +408,13 @@ async fn setup() -> Setup {
 }
 
 async fn setup_with(init: Option<&str>) -> Setup {
+    setup_ns(|ns| ns.init = init.map(String::from)).await
+}
+
+/// `setup` with the `default` namespace changed by `f`.
+async fn setup_ns(f: impl FnOnce(&mut NamespaceDef)) -> Setup {
     let mut ns = NamespaceDef::new("default", BoxSettings::new("fake", "fake"));
-    ns.init = init.map(String::from);
+    f(&mut ns);
     let fake = Arc::new(fake_runtime());
     let rt: Arc<dyn BoxRuntime> = fake.clone();
     let mut box_env = BTreeMap::new();
@@ -479,6 +484,47 @@ async fn guards_github_token_with_the_box_token_and_404s_without_a_github_app() 
     let res = s.agent("GET", path, None).await;
     assert_eq!(res.status, 404);
     assert_eq!(res.headers["content-type"], "application/problem+json");
+}
+
+#[tokio::test]
+async fn hands_the_agent_token_to_a_running_message_only() {
+    let s = setup_ns(|ns| ns.agent_token = Some(ws_core::Secret("sk-test".into()))).await;
+    assert_eq!(
+        s.agent("GET", "/messages/m1/agent-token", None)
+            .await
+            .status,
+        409
+    );
+    post(
+        &s.app,
+        "/api/v1/namespaces/default/workspaces/w/messages",
+        Some(json!({"text": "one"})),
+    )
+    .await;
+    let id = s.agent("GET", "/messages/next", None).await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = format!("/messages/{id}/agent-token");
+    assert_eq!(s.agent_as("GET", &path, None, "wrong").await.status, 401);
+    let res = s.agent("GET", &path, None).await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.json(), json!({"token": "sk-test"}));
+    assert_eq!(res.headers["cache-control"], "no-store");
+    s.agent(
+        "POST",
+        &format!("/messages/{id}/result"),
+        Some(json!({"answer": "hi"})),
+    )
+    .await;
+    assert_eq!(s.agent("GET", &path, None).await.status, 409);
+}
+
+#[tokio::test]
+async fn agent_token_404s_without_one() {
+    let s = setup().await;
+    let res = s.agent("GET", "/messages/m1/agent-token", None).await;
+    assert_eq!(res.status, 404);
 }
 
 #[tokio::test]
