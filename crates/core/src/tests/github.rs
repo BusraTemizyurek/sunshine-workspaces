@@ -296,3 +296,47 @@ async fn revokes_tokens_when_message_finishes() {
         ("DELETE", "/installation/token", "Bearer ghs_1")
     );
 }
+
+#[tokio::test]
+async fn init_tokens_need_a_running_init_and_are_revoked_when_it_finishes() {
+    let clock = ManualClock::at("2026-01-01T00:00:00Z");
+    let (fetch, calls) = fake_github(vec![
+        token_route(),
+        ("DELETE /installation/token", 204, None),
+    ]);
+    let mut n = NamespaceDef::new("n", ws_box::BoxSettings::new("fake", "img"));
+    n.init = Some("true".into());
+    n.github_app = Some(GithubAppDef {
+        app_id: 42.0,
+        private_key: keys().0.clone(),
+        installation: Installation::Id(7.0),
+        permissions: None,
+    });
+    let core = create_core(CoreDeps {
+        now: clock.clock(),
+        fetch: Some(fetch),
+        namespaces: vec![n],
+        ..Default::default()
+    });
+    core.workspaces
+        .create(&ctx(), "n", "w", Default::default())
+        .await
+        .unwrap();
+    let pending = core.github.init_token(&ctx(), "n", "w").await.unwrap_err();
+    assert_eq!(pending.kind, ErrorKind::Conflict);
+    core.messages.init_claim(&ctx(), "n", "w").await.unwrap();
+    let t = core.github.init_token(&ctx(), "n", "w").await.unwrap();
+    assert_eq!(t.token, "ghs_1");
+    core.messages
+        .init_result(&ctx(), "n", "w", None, None)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let last = calls.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        (last.method.as_str(), last.auth.as_str()),
+        ("DELETE", "Bearer ghs_1")
+    );
+    let done = core.github.init_token(&ctx(), "n", "w").await.unwrap_err();
+    assert_eq!(done.kind, ErrorKind::Conflict);
+}

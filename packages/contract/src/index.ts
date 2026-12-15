@@ -21,6 +21,8 @@ export const Namespace = z.object({
   }),
   /** Whether boxes authenticate Copilot with a GitHub App (the app's secrets are never sent). */
   githubApp: z.boolean(),
+  /** Shell command run once in each new box, in the agent's working directory, before the first message. */
+  init: z.string().optional(),
 });
 export type Namespace = z.infer<typeof Namespace>;
 
@@ -55,6 +57,25 @@ export const WorkspaceState = z.enum([
 ]);
 export type WorkspaceState = z.infer<typeof WorkspaceState>;
 
+export const InitStatus = z.enum([
+  "pending",
+  "running",
+  "done",
+  "failed",
+]);
+export type InitStatus = z.infer<typeof InitStatus>;
+
+/** The namespace's `init` command for this workspace. Messages wait until it is done; if it failed they fail. */
+export const WorkspaceInit = z.object({
+  status: InitStatus,
+  startedAt: z.string().optional(),
+  finishedAt: z.string().optional(),
+  error: z.string().optional(),
+  /** The end of the command's output, kept when it failed. */
+  logTail: z.string().optional(),
+});
+export type WorkspaceInit = z.infer<typeof WorkspaceInit>;
+
 export const Workspace = z.object({
   key: z.string(),
   state: WorkspaceState,
@@ -71,6 +92,8 @@ export const Workspace = z.object({
       detail: z.string().optional(),
     })
     .optional(),
+  /** Set when the namespace had an `init` command when the workspace was created. */
+  init: WorkspaceInit.optional(),
 });
 export type Workspace = z.infer<typeof Workspace>;
 
@@ -257,6 +280,34 @@ export const GithubToken = z.object({
   expiresAt: z.string(),
 });
 export type GithubToken = z.infer<typeof GithubToken>;
+
+/** Internal API: the init command the agent host runs once (`GET init`). */
+export const InitClaim = z.object({
+  status: InitStatus,
+  /** Only on the claim that started it; `running` without it means the host restarted mid-init. */
+  command: z.string().optional(),
+});
+export type InitClaim = z.infer<typeof InitClaim>;
+
+/** Internal API: a chunk of the running init command's output. */
+export const InitOutput = z.object({
+  text: z.string().max(1_000_000),
+});
+export type InitOutput = z.infer<typeof InitOutput>;
+
+/** Internal API: the init command's outcome; no `error` means it succeeded. */
+export const InitResult = z.strictObject({
+  error: z.string().min(1).max(10_000).optional(),
+  logTail: z.string().max(100_000).optional(),
+});
+export type InitResult = z.infer<typeof InitResult>;
+
+/** Error prefix for messages failed because the workspace's init command failed. */
+export const INIT_FAILED_PREFIX = "init failed:";
+
+/** Session-log lines the service writes for the init command; boxes may not send them. */
+export const INIT_EVENT = "workspaces.init";
+export const INIT_OUTPUT_EVENT = "workspaces.init.output";
 
 export const NextMessageQuery = z.object({
   wait: z.coerce.number().int().min(0).max(30).default(0),

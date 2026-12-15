@@ -1001,6 +1001,12 @@ a.row:hover {
   border-color: var(--run-line);
 }
 
+.init-failed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
 /* Skeletons */
 .skeleton {
   gap: var(--s4);

@@ -20,6 +20,8 @@ pub struct NamespaceDef {
     pub box_settings: BoxSettings,
     /// How boxes authenticate Copilot; without it they use the server's COPILOT_GITHUB_TOKEN.
     pub github_app: Option<GithubAppDef>,
+    /// Shell command the agent host runs once in a new box, before the first message.
+    pub init: Option<String>,
 }
 
 impl NamespaceDef {
@@ -31,6 +33,7 @@ impl NamespaceDef {
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT.into()),
             box_settings,
             github_app: None,
+            init: None,
         }
     }
 }
@@ -62,6 +65,7 @@ impl Namespaces {
                 image: d.box_settings.image.clone(),
             },
             github_app: d.github_app.is_some(),
+            init: d.init.clone(),
             workspace_count: self.store.count_workspaces(&d.name).await?,
         })
     }

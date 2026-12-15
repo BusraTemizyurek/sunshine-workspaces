@@ -139,6 +139,9 @@ const CopilotBody = ({ item, expanded }: { item: ChatItem; expanded: Expanded })
     case "error":
       return <ErrorCard text={item.text} />;
     case "system":
+      if (item.subtype === "init_output") {
+        return <pre className="t-pre">{item.text}</pre>;
+      }
       return (
         <div className="t-system">
           {item.text}

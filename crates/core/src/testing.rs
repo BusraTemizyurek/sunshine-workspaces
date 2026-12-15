@@ -17,6 +17,8 @@ use crate::{create_core, Core, CoreDeps, Ctx, MessageFinished, Observer, Runtime
 mod expiry_tests;
 #[path = "tests/github.rs"]
 mod github_tests;
+#[path = "tests/init.rs"]
+mod init_tests;
 #[path = "tests/lifecycle.rs"]
 mod lifecycle_tests;
 #[path = "tests/messages.rs"]

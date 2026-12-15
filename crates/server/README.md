@@ -51,6 +51,7 @@ Namespaces are declared in a JSON file and are read-only over the API (only `GET
 - `defaultTtl` (default `P14D`): ISO 8601 duration or shorthand `7d`, `12h`, `30m`, `45s`; used when a workspace is created without `ttl`.
 - `idleTimeout` (default `PT15M`): same formats; a ready workspace with no activity this long is hibernated by the reaper. `0` or `"never"` disables it.
 - `labels` (default `{}`).
+- `init` (optional): a shell command the agent host runs once in each new box, in `/work` before the first turn, e.g. `"git clone --depth 1 https://github.com/o/r.git . && pnpm install"`. Messages wait for it; if it fails they fail. Fixed 15 min timeout. See "Init command" in `docs/design/workspaces-internal.md`.
 - `copilot.githubApp` (optional): boxes get per-message GitHub App installation tokens for Copilot, git and `gh` instead of `COPILOT_GITHUB_TOKEN`:
 
   ```json

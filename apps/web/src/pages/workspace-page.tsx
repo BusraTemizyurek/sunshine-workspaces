@@ -1,4 +1,4 @@
-import type { MessageStatus, Workspace } from "@workspaces/contract";
+import type { InitStatus, MessageStatus, Workspace } from "@workspaces/contract";
 import { useEffect, useState } from "react";
 import { api, errorText, isApiError } from "../api-client.js";
 import { Badge } from "../components/badge.js";
@@ -25,6 +25,13 @@ const TABS: Tab[] = [
 
 const messageTone: Record<MessageStatus, string> = {
   queued: "queued",
+  running: "running",
+  done: "ok",
+  failed: "fail",
+};
+
+const initTone: Record<InitStatus, string> = {
+  pending: "queued",
   running: "running",
   done: "ok",
   failed: "fail",
@@ -205,6 +212,15 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
               {status}
             </span>
           ) : null}
+          {w.init && w.init.status !== "done" ? (
+            <span className={`pill tone-${initTone[w.init.status]}`}>
+              <span
+                className={`dot tone-${initTone[w.init.status]}${w.init.status === "running" ? " dot-live" : ""}`}
+                aria-hidden="true"
+              />
+              init {w.init.status}
+            </span>
+          ) : null}
           <div className="spacer" />
           {editing ? null : (
             <button type="button" className="btn" onClick={() => setEditing(true)}>
@@ -237,6 +253,12 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
           {w.error.title}
           {w.error.detail ? `: ${w.error.detail}` : ""}
         </Banner>
+      ) : null}
+      {w.init?.status === "failed" ? (
+        <div className="init-failed">
+          <Banner>Init command failed{w.init.error ? `: ${w.init.error}` : ""}</Banner>
+          {w.init.logTail ? <pre className="t-pre">{w.init.logTail}</pre> : null}
+        </div>
       ) : null}
       {editing ? (
         <EditWorkspaceForm

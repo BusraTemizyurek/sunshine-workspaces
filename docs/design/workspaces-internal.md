@@ -115,6 +115,16 @@ Boxes call `/internal/v1/namespaces/{ns}/workspaces/{key}/…` with
   GitHub App installation token for the running message (`Cache-Control:
   no-store`). `404` if the namespace has no `copilot.githubApp`, `409` if the
   message is not running, `503` if GitHub fails.
+- `GET init` claims the namespace's init command (see "Init command"):
+  `{status:"running", command}` on the claim that starts it, `{status}`
+  without `command` otherwise, `204` if the workspace has none.
+- `POST init/output` with `{text}` appends a redacted chunk of its output to
+  the session log as `{type:"workspaces.init.output", ts, data:{text}}`;
+  `409` unless init is running.
+- `POST init/result` with `{}` or `{error, logTail?}` marks init `done` or
+  `failed`; idempotent like message results.
+- `GET init/github-token` is `messages/{id}/github-token` for the running
+  init command (`409` unless init is running).
 - `POST token` exchanges a box token from before a memory-snapshot resume
   for a new one: `{token}` (`no-store`). Only tokens listed in the record's
   `rotateHashes` qualify; anything else is `401`. See "Box token rotation".
@@ -122,6 +132,46 @@ Boxes call `/internal/v1/namespaces/{ns}/workspaces/{key}/…` with
   host couldn't wipe credentials, so a snapshot would keep them);
   `DELETE hibernate-hold` lifts it. While held, the hibernate API is a `409`
   with the reason and the reaper skips the workspace.
+
+## Init command
+
+A namespace may declare `init`, one shell command run once per workspace when
+its box is first created, before the first turn; never on resume. Typical:
+`git clone --depth 1 https://github.com/o/r.git . && pnpm install`. It takes no
+per-workspace input; anything workspace-specific (a PR branch, …) goes in the
+messages and the agent fetches it.
+
+- Create copies the command onto the workspace and sets `init:
+  {status:"pending"}`. The workspace's `init` is read-only in responses.
+- The agent host calls `GET init` at startup, before polling messages. The
+  claim moves it to `running` (etag CAS) and appends `{type:"workspaces.init",
+  ts, data:{command}}` to the session log. The host runs `sh -c <command>` in
+  its work dir (`/work`), stderr merged into stdout, streams the output to
+  `POST init/output` and posts `init/result`: `{}` on exit 0, otherwise
+  `{error: "exit N" | "timed out after 900s", logTail}` (last 4000 chars).
+- `/work` is also where Copilot runs, so clone into `.` and Copilot picks up
+  the repo's `AGENTS.md`, custom agents, skills and MCP config. With several
+  repos, put the main one in `.` and the others in subfolders or `../`. The
+  host writes nothing to `/work` before the command (its state dir is
+  `/work/.ws`, written after), so `git clone <url> .` works.
+- Credentials: with `copilot.githubApp`, the host fetches `GET
+  init/github-token` and lays out the same askpass/credential-helper/`gh` shim
+  as for a turn, in a dir outside `/work`, refreshed while the command runs and
+  wiped before it posts the result. Without an app the command inherits the
+  box env, as turns do.
+- Messages wait: `messages/next` returns `204` while init is pending or
+  running. When it fails, queued messages and any sent later fail with
+  `init failed: <error>`, and the workspace shows `init.error` and
+  `init.logTail`. Hibernate is a `409` while init is pending or running.
+- Run once: only the claim that starts it returns the command. A host that
+  restarts mid-init gets `{status:"running"}` and fails it with `lost: the
+  agent host restarted during init` instead of running it again (the command
+  may have half-run). A host that finished but couldn't report keeps the
+  result in `/work/.ws/init.json` and re-posts it. The service's state is the
+  source of truth.
+- Timeout: fixed at 15 minutes; the host kills the command's process group.
+  The reaper fails an init still running 15 minutes plus the lost-message
+  grace after it started (`lost: the init command did not finish`).
 
 ## GitHub App tokens
 
@@ -318,6 +368,8 @@ once at startup; the server refuses to start on any error.
 - `idleTimeout` (ISO 8601 or shorthand like `10m`; default `PT15M`; `0` or
   `"never"` disables it) is how long a ready workspace may sit with no
   activity before the reaper hibernates it.
+- `init` (optional): a shell command run once in each new box before the
+  first turn. See "Init command".
 - `copilot.githubApp` (optional): `{appId, privateKey, installation,
   permissions?}`. `privateKey` is a reference, `{"env": "VAR"}` or
   `{"file": "path"}`, resolved by `main.rs`; config never holds secrets.

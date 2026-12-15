@@ -1,3 +1,5 @@
+import { INIT_EVENT, INIT_OUTPUT_EVENT } from "@workspaces/contract";
+
 /**
  * Turns Copilot CLI session-log lines (events.jsonl, plus the service's
  * `workspaces.turn` markers) into normalized entries, grouped by turn, in file
@@ -202,6 +204,18 @@ const draftOf = (type: string, data: Json): Draft | undefined => {
         }),
       };
     }
+    case INIT_EVENT:
+      return {
+        kind: "system",
+        subtype: "init",
+        text: clip(`Init: ${str(data.command) ?? ""}`, MAX_TEXT).text,
+      };
+    case INIT_OUTPUT_EVENT:
+      return {
+        kind: "system",
+        subtype: "init_output",
+        text: str(data.text) ?? "",
+      };
     case "session.usage_checkpoint":
       return {
         kind: "system",

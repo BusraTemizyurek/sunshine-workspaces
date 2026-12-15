@@ -41,6 +41,8 @@ fn workspace(key: &str, state: WorkspaceState) -> StoredWorkspace {
         hibernate_hold: None,
         state_since: None,
         error: None,
+        init_command: None,
+        init: None,
     }
 }
 

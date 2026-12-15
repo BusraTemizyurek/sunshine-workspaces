@@ -248,12 +248,19 @@ pub fn create_core(deps: CoreDeps) -> Core {
         observer: observer.clone(),
     });
     let wake = lifecycle.clone();
+    let release = github.clone();
     let messages = messages::Messages::new(messages::MessagesDeps {
         store: deps.store.clone(),
         now: deps.now.clone(),
         poll_interval_ms: deps.poll_interval_ms.unwrap_or(250),
         lost_after_ms: deps.lost_after_ms.unwrap_or(120_000),
         on_queued: Some(Arc::new(move |ns: &str, key: &str| wake.wake(ns, key))),
+        on_init_finished: Some(Arc::new(move |ns: &str, key: &str| {
+            let (github, id) = (release.clone(), github::init_token_id(ns, key));
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move { github.release(&id).await });
+            }
+        })),
         observer: observer.clone(),
     });
     Core {

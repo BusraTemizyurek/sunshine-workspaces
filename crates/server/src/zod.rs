@@ -471,6 +471,45 @@ pub fn hibernate_hold(body: &Value) -> Result<String, Issues> {
     reason.ok_or(issues)
 }
 
+/// `InitOutput`: returns the text.
+pub fn init_output(body: &Value) -> Result<String, Issues> {
+    let mut issues = Issues::default();
+    let Some(map) = object(&mut issues, body, &root()) else {
+        return Err(issues);
+    };
+    let text = Str {
+        max: Some(1_000_000),
+        ..Default::default()
+    }
+    .value(&mut issues, map.get("text"), &field("text"));
+    text.ok_or(issues)
+}
+
+/// `InitResult`: returns `(error, logTail)`; no error means the command succeeded.
+pub fn init_result(body: &Value) -> Result<(Option<String>, Option<String>), Issues> {
+    let mut issues = Issues::default();
+    let Some(map) = object(&mut issues, body, &root()) else {
+        return Err(issues);
+    };
+    let optional = |issues: &mut Issues, name: &str, min: usize, max: usize| {
+        map.get(name).and_then(|v| {
+            Str {
+                min: Some(min),
+                max: Some(max),
+                regex: None,
+            }
+            .value(issues, Some(v), &field(name))
+        })
+    };
+    let error = optional(&mut issues, "error", 1, 10_000);
+    let log_tail = optional(&mut issues, "logTail", 0, 100_000);
+    unrecognized(&mut issues, map, &["error", "logTail"], &root());
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    Ok((error, log_tail))
+}
+
 /// `SessionEvents`: returns the lines.
 pub fn session_events(body: &Value) -> Result<Vec<String>, Issues> {
     let mut issues = Issues::default();

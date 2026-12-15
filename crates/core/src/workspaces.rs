@@ -10,8 +10,9 @@ use crate::messages::new_box_token;
 use crate::store::{Store, Versioned, WorkspaceListOptions};
 use crate::time::{iso, parse_f, Clock};
 use crate::types::{
-    CreateWorkspace, Labels, LifecycleKind, LifecycleTrigger, MessageStatus, StoredWorkspace,
-    UpdateWorkspace, Workspace, WorkspaceError, WorkspaceList, WorkspaceListQuery, WorkspaceState,
+    CreateWorkspace, InitStatus, Labels, LifecycleKind, LifecycleTrigger, MessageStatus,
+    StoredWorkspace, UpdateWorkspace, Workspace, WorkspaceError, WorkspaceInit, WorkspaceList,
+    WorkspaceListQuery, WorkspaceState,
 };
 use crate::{err, CoreError, CoreResult, Ctx, Defs, ErrorKind, Observer, RuntimeFor};
 
@@ -328,6 +329,14 @@ impl Workspaces {
             hibernate_hold: None,
             state_since: None,
             error: None,
+            init_command: def.init.clone(),
+            init: def.init.as_ref().map(|_| WorkspaceInit {
+                status: InitStatus::Pending,
+                started_at: None,
+                finished_at: None,
+                error: None,
+                log_tail: None,
+            }),
         };
         if !d.store.create_workspace(ns, &stored).await? {
             let _ = runtime.destroy(&box_ref).await;

@@ -57,6 +57,7 @@ them. Who may call which namespace is decided by the auth layer (planned).
   idleTimeout: string | null; // ISO 8601; a ready workspace idle this long is hibernated; null = never
   box: { type: string; image: string }; // non-secret summary of the box settings
   githubApp: boolean;        // boxes use a GitHub App for Copilot (its secrets are never returned)
+  init?: string;             // shell command run once in each new box before the first turn
   workspaceCount: number;
 }
 ```
@@ -140,8 +141,20 @@ namespace box settings, delete and recreate.
   lastActiveAt: string;
   expiresAt: string;
   error?: { title: string; detail?: string };   // set when state is "failed"
+  // Set when the namespace had an `init` command at create. Read-only.
+  init?: {
+    status: "pending" | "running" | "done" | "failed";
+    startedAt?: string;
+    finishedAt?: string;
+    error?: string;           // when failed
+    logTail?: string;         // when failed: the end of its output
+  };
 }
 ```
+
+Messages wait until `init` is `done`; if it failed they fail with `init
+failed: <error>`. Its output is in the session log. See "Init command" in
+`workspaces-internal.md`.
 
 #### `GET /workspaces`
 

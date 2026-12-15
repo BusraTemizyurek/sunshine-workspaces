@@ -101,6 +101,10 @@ only creates, hibernates, resumes and destroys boxes; everything else
 - At workspace create the service generates a random **box token**, stores only
   its sha256 on the workspace record, and passes the box `WORKSPACES_URL`,
   `WORKSPACES_TOKEN` and `WORKSPACES_WORKSPACE` (`<ns>/<key>`) as env.
+- On a new box, before any message, the host pulls the namespace's `init`
+  command (`GET …/init`), runs it once with `sh -c` in `/work` (e.g. a `git
+  clone … .`), streams its output into the session log and posts the result.
+  Messages wait for it; if it fails they fail.
 - The host long-polls `GET /internal/v1/…/messages/next`, runs
   `copilot -p <text> --allow-all --no-ask-user --no-auto-update --silent` in
   `/work` (the first turn uses `--session-id <uuid from the workspace>`, later

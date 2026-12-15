@@ -22,6 +22,8 @@ When a message finishes (`complete`, or failed as lost), `usage.rs` derives its 
 
 `core.github.token(ctx, ns, key, messageId)` mints a GitHub App installation token for a running message of a namespace with `copilot.githubApp` (`NotFound` without one). App JWTs and installation ids are cached; tokens are revoked best effort when the message finishes. GitHub is called through the injected `Fetch` function (reqwest in production, a fake in tests). See "GitHub App tokens" in `docs/design/workspaces-internal.md`.
 
+`core.messages.init_claim` / `init_output` / `init_result` run a namespace's `init` command once per workspace: create sets `init: pending`; the first claim moves it to `running` and is the only one that returns the command; `next` returns nothing until it is `done`; a failure fails queued and later messages (`init failed: …`) and keeps a redacted log tail. `hibernate` is a `Conflict` while it is pending or running; the reaper fails one running past 15 min plus `lostAfterMs`. `core.github.init_token` mints a token for it. See "Init command" in `docs/design/workspaces-internal.md`.
+
 ## Boundaries
 
 No HTTP or other transport concerns. No reading config or env; dependencies are passed in.

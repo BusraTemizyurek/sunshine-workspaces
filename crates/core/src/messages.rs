@@ -14,7 +14,8 @@ use crate::redact::redact_line;
 use crate::store::{Store, Versioned, WorkspaceListOptions};
 use crate::time::{iso, parse_f, Clock};
 use crate::types::{
-    Message, MessageList, MessageResult, MessageStatus, MessageTimings, SessionPage,
+    InitClaim, InitStatus, Message, MessageList, MessageResult, MessageStatus, MessageTimings,
+    SessionPage, StoredWorkspace,
 };
 use crate::usage::{build_usage, parse_event, SessionEvent};
 use crate::{err, new_id, notify, CoreResult, Ctx, ErrorKind, MessageFinished, Observer};
@@ -22,6 +23,16 @@ use crate::{err, new_id, notify, CoreResult, Ctx, ErrorKind, MessageFinished, Ob
 pub const TURN_EVENT: &str = "workspaces.turn";
 pub const LOST_PREFIX: &str = "lost:";
 const LOST_ERROR: &str = "lost: the agent stopped responding";
+/// Session-log marker the service writes when the init command starts.
+pub const INIT_EVENT: &str = "workspaces.init";
+/// A chunk of the init command's output, written by the service.
+pub const INIT_OUTPUT_EVENT: &str = "workspaces.init.output";
+/// Messages of a workspace whose init failed fail with this prefix.
+pub const INIT_FAILED_PREFIX: &str = "init failed:";
+/// How long the agent host lets the init command run.
+pub const INIT_TIMEOUT_MS: i64 = 15 * 60_000;
+const INIT_LOST_ERROR: &str = "lost: the init command did not finish";
+const LOG_TAIL_MAX: usize = 8000;
 const READ_BUDGET: f64 = 2.0 * 1024.0 * 1024.0;
 
 /// A new random box token and the hash stored on the workspace record.
@@ -67,6 +78,8 @@ pub struct MessagesDeps {
     pub poll_interval_ms: u64,
     pub lost_after_ms: i64,
     pub on_queued: Option<OnQueued>,
+    /// Called once a workspace's init command has finished (e.g. to revoke its GitHub tokens).
+    pub on_init_finished: Option<OnQueued>,
     pub observer: Arc<dyn Observer>,
 }
 
@@ -92,6 +105,18 @@ impl Messages {
 
     /// Returns the running message, or claims the oldest queued one.
     async fn claim(&self, ns: &str, key: &str) -> CoreResult<Option<Message>> {
+        if let Some(w) = self.store().get_workspace(ns, key).await? {
+            match w.value.init.as_ref().map(|i| i.status) {
+                // Messages wait for the init command.
+                Some(InitStatus::Pending | InitStatus::Running) => return Ok(None),
+                Some(InitStatus::Failed) => {
+                    self.fail_queued(ns, key, &init_failed_error(&w.value))
+                        .await?;
+                    return Ok(None);
+                }
+                _ => {}
+            }
+        }
         loop {
             let all = self.store().list_messages(ns, key).await?;
             if let Some(r) = all
@@ -187,11 +212,11 @@ impl Messages {
     }
 
     pub async fn send(&self, _ctx: &Ctx, ns: &str, key: &str, text: &str) -> CoreResult<Message> {
-        if !self.exists(ns, key).await? {
+        let Some(w) = self.store().get_workspace(ns, key).await? else {
             return err(ErrorKind::NotFound, format!("Workspace '{key}' not found"));
-        }
+        };
         let at = (self.0.now)();
-        let m = Message {
+        let mut m = Message {
             id: new_id(at),
             text: text.into(),
             status: MessageStatus::Queued,
@@ -205,12 +230,21 @@ impl Messages {
             timings: None,
             usage: None,
         };
+        let init_failed = w.value.init.as_ref().map(|i| i.status) == Some(InitStatus::Failed);
+        if init_failed {
+            m.status = MessageStatus::Failed;
+            m.error = Some(init_failed_error(&w.value));
+            m.finished_at = Some(m.created_at.clone());
+            m.timings = Some(timings_of(&m));
+        }
         if !self.store().create_message(ns, key, &m).await? {
             return err(ErrorKind::Conflict, "Message id collision; retry");
         }
         // Changes the workspace etag, so a concurrent idle-hibernate check can't miss this message.
         touch(self.store(), &self.0.now, ns, key).await?;
-        if let Some(f) = &self.0.on_queued {
+        if init_failed {
+            self.finished(ns, key, &m, &[]);
+        } else if let Some(f) = &self.0.on_queued {
             f(ns, key);
         }
         Ok(m.wire())
@@ -347,6 +381,7 @@ impl Messages {
         }
         let kept: Vec<String> = lines
             .iter()
+            .filter(|l| !is_init_event(l))
             .filter_map(|l| redact_line(l, TURN_EVENT))
             .collect();
         self.store().append_session(ns, key, &kept).await?;
@@ -430,6 +465,14 @@ impl Messages {
                     )
                     .await?;
                 for w in &page {
+                    if self.init_lost(w) {
+                        let lost = self
+                            .finish_init(ns, &w.key, Some(INIT_LOST_ERROR.into()), None)
+                            .await;
+                        if lost.is_ok() {
+                            failed += 1;
+                        }
+                    }
                     for Versioned { value, etag } in self.store().list_messages(ns, &w.key).await? {
                         let seen = parse_f(
                             value
@@ -459,6 +502,168 @@ impl Messages {
             }
         }
         Ok(failed)
+    }
+
+    fn init_lost(&self, w: &StoredWorkspace) -> bool {
+        let Some(init) = w.init.as_ref() else {
+            return false;
+        };
+        let started = init.started_at.as_deref().map_or(f64::MAX, parse_f);
+        let cutoff = ((self.0.now)() - INIT_TIMEOUT_MS - self.0.lost_after_ms) as f64;
+        init.status == InitStatus::Running && started <= cutoff
+    }
+
+    /// Fails every queued message of a workspace with `error`.
+    async fn fail_queued(&self, ns: &str, key: &str, error: &str) -> CoreResult<()> {
+        for Versioned { value, etag } in self.store().list_messages(ns, key).await? {
+            if value.status != MessageStatus::Queued {
+                continue;
+            }
+            let mut m = value;
+            m.status = MessageStatus::Failed;
+            m.error = Some(error.into());
+            m.finished_at = Some(self.now_iso());
+            m.timings = Some(timings_of(&m));
+            // A concurrent change wins; the next claim tries again.
+            if self.store().update_message(ns, key, &m, &etag).await? {
+                self.finished(ns, key, &m, &[]);
+            }
+        }
+        Ok(())
+    }
+
+    /// For the agent host: the workspace's init command, claimed as running if it
+    /// was pending. `None` when the namespace had no `init` when it was created.
+    pub async fn init_claim(
+        &self,
+        _ctx: &Ctx,
+        ns: &str,
+        key: &str,
+    ) -> CoreResult<Option<InitClaim>> {
+        loop {
+            let Some(w) = self.store().get_workspace(ns, key).await? else {
+                return err(ErrorKind::NotFound, format!("Workspace '{key}' not found"));
+            };
+            let (Some(init), Some(command)) = (&w.value.init, &w.value.init_command) else {
+                return Ok(None);
+            };
+            if init.status != InitStatus::Pending {
+                return Ok(Some(InitClaim {
+                    status: init.status,
+                    command: None,
+                }));
+            }
+            let at = self.now_iso();
+            let mut next = w.value.clone();
+            if let Some(i) = next.init.as_mut() {
+                i.status = InitStatus::Running;
+                i.started_at = Some(at.clone());
+            }
+            if self.store().update_workspace(ns, &next, &w.etag).await? {
+                let marker =
+                    json!({ "type": INIT_EVENT, "ts": at, "data": { "command": command } });
+                self.store()
+                    .append_session(ns, key, &[stringify(&marker)])
+                    .await?;
+                return Ok(Some(InitClaim {
+                    status: InitStatus::Running,
+                    command: Some(command.clone()),
+                }));
+            }
+        }
+    }
+
+    /// Appends a chunk of the running init command's output to the session log, redacted.
+    pub async fn init_output(&self, _ctx: &Ctx, ns: &str, key: &str, text: &str) -> CoreResult<()> {
+        let Some(w) = self.store().get_workspace(ns, key).await? else {
+            return err(ErrorKind::NotFound, format!("Workspace '{key}' not found"));
+        };
+        if w.value.init.as_ref().map(|i| i.status) != Some(InitStatus::Running) {
+            return err(ErrorKind::Conflict, "Init is not running");
+        }
+        let line =
+            json!({ "type": INIT_OUTPUT_EVENT, "ts": self.now_iso(), "data": { "text": text } });
+        if let Some(l) = redact_line(&stringify(&line), TURN_EVENT) {
+            self.store().append_session(ns, key, &[l]).await?;
+        }
+        Ok(())
+    }
+
+    /// The agent host's init outcome: `error` `None` is success. Reposting the
+    /// same outcome succeeds again; anything else for a finished init is a `Conflict`.
+    pub async fn init_result(
+        &self,
+        _ctx: &Ctx,
+        ns: &str,
+        key: &str,
+        error: Option<String>,
+        log_tail: Option<String>,
+    ) -> CoreResult<crate::types::Workspace> {
+        self.finish_init(ns, key, error, log_tail).await
+    }
+
+    async fn finish_init(
+        &self,
+        ns: &str,
+        key: &str,
+        error: Option<String>,
+        log_tail: Option<String>,
+    ) -> CoreResult<crate::types::Workspace> {
+        let status = if error.is_some() {
+            InitStatus::Failed
+        } else {
+            InitStatus::Done
+        };
+        loop {
+            let Some(w) = self.store().get_workspace(ns, key).await? else {
+                return err(ErrorKind::NotFound, format!("Workspace '{key}' not found"));
+            };
+            let Some(init) = w.value.init.clone() else {
+                return err(
+                    ErrorKind::NotFound,
+                    format!("Workspace '{key}' has no init"),
+                );
+            };
+            if init.status == status && init.error == error {
+                return Ok(w.value.wire());
+            }
+            if init.status != InitStatus::Running {
+                return err(
+                    ErrorKind::Conflict,
+                    format!(
+                        "Init of '{key}' is {}, not running",
+                        init_status_str(init.status)
+                    ),
+                );
+            }
+            let mut next = w.value.clone();
+            next.init = Some(crate::types::WorkspaceInit {
+                status,
+                finished_at: Some(self.now_iso()),
+                log_tail: log_tail
+                    .as_deref()
+                    .filter(|_| status == InitStatus::Failed)
+                    .map(|t| redact_text(tail_chars(t, LOG_TAIL_MAX))),
+                error: error.clone(),
+                ..init
+            });
+            // Finishing init is activity: it pushes out idle hibernate and expiry.
+            next.last_active_at = self.now_iso();
+            next.expires_at = crate::lifecycle::expires_at(&next.last_active_at, &next.ttl);
+            if !self.store().update_workspace(ns, &next, &w.etag).await? {
+                continue;
+            }
+            if let Some(f) = &self.0.on_init_finished {
+                f(ns, key);
+            }
+            if status == InitStatus::Failed {
+                self.fail_queued(ns, key, &init_failed_error(&next)).await?;
+            } else if let Some(f) = &self.0.on_queued {
+                // Queued messages can run now.
+                f(ns, key);
+            }
+            return Ok(next.wire());
+        }
     }
 
     pub async fn complete(
@@ -518,6 +723,50 @@ impl Messages {
         self.finished(ns, key, &m, &events);
         Ok(m.wire())
     }
+}
+
+fn init_status_str(s: InitStatus) -> &'static str {
+    match s {
+        InitStatus::Pending => "pending",
+        InitStatus::Running => "running",
+        InitStatus::Done => "done",
+        InitStatus::Failed => "failed",
+    }
+}
+
+fn init_failed_error(w: &StoredWorkspace) -> String {
+    let why = w
+        .init
+        .as_ref()
+        .and_then(|i| i.error.as_deref())
+        .unwrap_or("unknown error");
+    format!("{INIT_FAILED_PREFIX} {why}")
+}
+
+/// Service-written init lines, which boxes may not send as events. Parsed, not
+/// matched as text: an escaped type would decode to one after redaction.
+fn is_init_event(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line)
+        .ok()
+        .and_then(|v| v.get("type")?.as_str().map(|t| t.starts_with(INIT_EVENT)))
+        .unwrap_or(false)
+}
+
+/// The last `n` characters of `s`.
+fn tail_chars(s: &str, n: usize) -> &str {
+    match s.char_indices().rev().nth(n.saturating_sub(1)) {
+        Some((i, _)) if n > 0 => &s[i..],
+        _ => s,
+    }
+}
+
+/// Masks secrets in free text the way session lines are masked.
+fn redact_text(s: &str) -> String {
+    let line = stringify(&json!({ "type": "x", "text": s }));
+    redact_line(&line, "")
+        .and_then(|l| serde_json::from_str::<serde_json::Value>(&l).ok())
+        .and_then(|v| v.get("text")?.as_str().map(String::from))
+        .unwrap_or_default()
 }
 
 /// `Buffer.from(hex, "hex")`: decodes leading hex pairs, stopping at the first invalid one.

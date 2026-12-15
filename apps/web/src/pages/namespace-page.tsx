@@ -124,6 +124,8 @@ const Config = ({ ns }: { ns: Namespace }) => (
       <dd className="mono">{ns.idleTimeout ?? "never"}</dd>
       <dt>Copilot auth</dt>
       <dd>{ns.githubApp ? "GitHub App" : "Server token"}</dd>
+      <dt>Init</dt>
+      <dd className="mono">{ns.init ?? "—"}</dd>
       <dt>Labels</dt>
       <dd className="mono">
         {Object.entries(ns.labels)

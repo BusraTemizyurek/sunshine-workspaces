@@ -6,6 +6,7 @@
         "image": "workspaces/default:dev"
       },
       "defaultTtl": "7d",
+      "init": "git clone --depth 1 https://github.com/octocat/Hello-World.git .",
       "labels": {
         "team": "platform"
       }

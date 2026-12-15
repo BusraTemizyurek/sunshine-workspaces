@@ -62,6 +62,11 @@ pub struct HostOptions {
     pub token_refresh: Duration,
     /// First retry delay after a failed refresh, doubling up to 5 min.
     pub token_retry: Duration,
+    /// Credentials for the init command. Outside the work dir, which must be
+    /// empty for `git clone <url> .`.
+    pub init_credentials_dir: PathBuf,
+    /// How long the namespace's init command may run before it is killed.
+    pub init_timeout: Duration,
     /// The env the agent inherits (the process env in production).
     pub base_env: Vec<(String, String)>,
     pub log: Log,
@@ -90,6 +95,8 @@ impl HostOptions {
             credentials_dir: None,
             token_refresh: TOKEN_REFRESH,
             token_retry: TOKEN_RETRY,
+            init_timeout: INIT_TIMEOUT,
+            init_credentials_dir: std::env::temp_dir().join("workspaces-init-credentials"),
             // The agent never sees the box token.
             base_env: std::env::vars()
                 .filter(|(k, _)| k != "WORKSPACES_TOKEN")
@@ -124,6 +131,9 @@ const KEEPALIVE: Duration = Duration::from_secs(15);
 const POOL_IDLE: Duration = Duration::from_secs(10);
 
 pub const RESTARTED_ERROR: &str = "lost: the agent host restarted during the turn";
+pub const INIT_RESTARTED_ERROR: &str = "lost: the agent host restarted during init";
+/// Matches the service's `INIT_TIMEOUT_MS`.
+const INIT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// A stable UUID (v5-shaped) derived from the workspace, used as the Copilot session id.
 pub fn session_id_for(workspace: &str) -> String {
@@ -286,6 +296,8 @@ struct Inner {
     legacy_offset_file: PathBuf,
     /// `{messageId}` of the turn in progress; outlives the process, so a restart can tell.
     current_file: PathBuf,
+    /// `{status: "done", result}` once the init command ran, until the service has the result.
+    init_file: PathBuf,
 }
 
 #[derive(Clone)]
@@ -333,6 +345,7 @@ impl AgentHost {
             offset_file: state_dir.join("events-offset"),
             legacy_offset_file: opts.copilot_home.join("workspaces-events-offset"),
             current_file: state_dir.join("current.json"),
+            init_file: state_dir.join("init.json"),
             state_dir,
             session_id,
             opts,
@@ -412,7 +425,9 @@ impl AgentHost {
     /// Removes every message's credentials. If that fails, asks the service not
     /// to hibernate (a snapshot would keep them) until a later wipe succeeds.
     async fn wipe(&self) {
-        let failed = wipe_credentials(&self.0.credentials_root).err();
+        let failed = wipe_credentials(&self.0.credentials_root)
+            .and_then(|_| wipe_credentials(&self.0.opts.init_credentials_dir))
+            .err();
         let held = *self.0.held.lock().unwrap();
         match failed {
             Some(e) => {
@@ -524,15 +539,9 @@ impl AgentHost {
         Ok(())
     }
 
-    /// The message's GitHub App token, or `None` when the namespace has no app (404).
-    async fn github_token(&self, id: &str) -> Res<Option<String>> {
-        let res = self
-            .send(
-                reqwest::Method::GET,
-                &format!("/messages/{}/github-token", encode(id)),
-                None,
-            )
-            .await?;
+    /// A GitHub App token from `path` (a message's or init's), or `None` when the namespace has no app (404).
+    async fn github_token(&self, path: &str) -> Res<Option<String>> {
+        let res = self.send(reqwest::Method::GET, path, None).await?;
         if res.status() == 404 {
             return Ok(None);
         }
@@ -547,7 +556,7 @@ impl AgentHost {
     }
 
     /// Refreshes the token file until `stop`, backing off on failure.
-    async fn keep_fresh(&self, id: &str, dir: &Path, stop: &Stop) {
+    async fn keep_fresh(&self, path: &str, dir: &Path, stop: &Stop) {
         let o = &self.0.opts;
         let (mut delay, mut backoff) = (o.token_refresh, o.token_retry);
         loop {
@@ -555,7 +564,7 @@ impl AgentHost {
             if stop.is_set() {
                 return;
             }
-            match self.github_token(id).await {
+            match self.github_token(path).await {
                 Ok(token) => {
                     if let Some(token) = token {
                         refresh_token(dir, &token);
@@ -572,6 +581,31 @@ impl AgentHost {
                 }
             }
         }
+    }
+
+    /// Fetches a GitHub App token from `token_path` and lays out `dir` with it,
+    /// refreshing it until `refresh` is triggered. Returns the env for the
+    /// process; empty when the namespace has no app.
+    async fn credentials(&self, token_path: &str, dir: &Path, refresh: &Stop) -> Res<EnvChanges> {
+        let Some(token) = self.github_token(token_path).await? else {
+            return Ok(vec![]);
+        };
+        let path = self
+            .0
+            .opts
+            .base_env
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .map_or("", |(_, v)| v.as_str());
+        let env = write_credentials(dir, &token, path).map_err(|e| e.to_string())?;
+        let (host, token_path, dir, refresh) = (
+            self.clone(),
+            token_path.to_owned(),
+            dir.to_owned(),
+            refresh.clone(),
+        );
+        tokio::spawn(async move { host.keep_fresh(&token_path, &dir, &refresh).await });
+        Ok(env)
     }
 
     async fn heartbeat(&self, id: &str) -> Res<()> {
@@ -744,45 +778,11 @@ impl AgentHost {
             })
         };
 
-        let o = &self.0.opts;
         let credentials = self.0.credentials_root.join(&id);
         let refresh = Stop::default();
-        let outcome = match self.github_token(&id).await {
-            Ok(token) => {
-                let env = match token {
-                    Some(token) => {
-                        let path = o
-                            .base_env
-                            .iter()
-                            .find(|(k, _)| k == "PATH")
-                            .map_or("", |(_, v)| v.as_str());
-                        match write_credentials(&credentials, &token, path) {
-                            Ok(env) => {
-                                let (host, id, dir, refresh) = (
-                                    self.clone(),
-                                    id.clone(),
-                                    credentials.clone(),
-                                    refresh.clone(),
-                                );
-                                tokio::spawn(
-                                    async move { host.keep_fresh(&id, &dir, &refresh).await },
-                                );
-                                Ok(env)
-                            }
-                            Err(e) => Err(e.to_string()),
-                        }
-                    }
-                    None => Ok(vec![]),
-                };
-                match env {
-                    Ok(env) => self.run_agent(&text, env).await,
-                    Err(e) => Outcome {
-                        exit_code: 1,
-                        stdout: String::new(),
-                        stderr: e,
-                    },
-                }
-            }
+        let token_path = format!("/messages/{}/github-token", encode(&id));
+        let outcome = match self.credentials(&token_path, &credentials, &refresh).await {
+            Ok(env) => self.run_agent(&text, env).await,
             Err(e) => Outcome {
                 exit_code: 1,
                 stdout: String::new(),
@@ -817,10 +817,204 @@ impl AgentHost {
         true
     }
 
+    fn read_init(&self) -> Option<Value> {
+        let raw = std::fs::read_to_string(&self.0.init_file).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    /// `GET init`: the claim, or `None` when the namespace has no init command (204).
+    async fn claim_init(&self) -> Res<Option<Value>> {
+        let res = self.send(reqwest::Method::GET, "/init", None).await?;
+        if res.status() == 204 {
+            return Ok(None);
+        }
+        if !res.status().is_success() {
+            return Err(failure("init", res).await);
+        }
+        res.json().await.map(Some).map_err(|e| e.to_string())
+    }
+
+    async fn report_init(&self, result: &Value) -> Res<()> {
+        let res = self
+            .send(
+                reqwest::Method::POST,
+                "/init/result",
+                Some(result.to_string()),
+            )
+            .await?;
+        // 409: the service already finished it (e.g. failed it as lost).
+        if res.status() == 409 {
+            let text = res.text().await.unwrap_or_default();
+            self.log(&format!("init: result dropped ({text})"));
+            return Ok(());
+        }
+        if !res.status().is_success() {
+            return Err(failure("init result", res).await);
+        }
+        Ok(())
+    }
+
+    async fn post_init_output(&self, text: &str) -> Res<()> {
+        let body = json!({ "text": text }).to_string();
+        let res = self
+            .send(reqwest::Method::POST, "/init/output", Some(body))
+            .await?;
+        if !res.status().is_success() {
+            return Err(failure("init output", res).await);
+        }
+        Ok(())
+    }
+
+    async fn finish_init(&self, result: Value) {
+        self.write_state(
+            &self.0.init_file,
+            &json!({ "status": "done", "result": result }).to_string(),
+        );
+        self.retry("init result", || self.report_init(&result))
+            .await;
+    }
+
+    /// Runs the namespace's init command once per box, before any message. The
+    /// service decides: only the claim that starts it carries the command, so a
+    /// host restarted mid-init fails it instead of running it again. `init.json`
+    /// in the state dir keeps a decided result until the service has it. Nothing
+    /// is written to the work dir before the command runs, so it can clone into `.`.
+    pub async fn init(&self) {
+        let local = self.read_init();
+        if let Some(result) = local.as_ref().and_then(|v| v.get("result")) {
+            self.retry("init result", || self.report_init(result)).await;
+            return;
+        }
+        let Some(Some(claim)) = self.retry("init", || self.claim_init()).await else {
+            return;
+        };
+        let status = claim.get("status").and_then(Value::as_str).unwrap_or("");
+        if status != "running" {
+            // Already finished (e.g. a fresh state dir); nothing to run.
+            self.write_state(
+                &self.0.init_file,
+                &json!({ "status": "done", "service": status }).to_string(),
+            );
+            return;
+        }
+        let Some(command) = claim.get("command").and_then(Value::as_str) else {
+            self.log("init: lost in a restart");
+            self.finish_init(json!({ "error": INIT_RESTARTED_ERROR }))
+                .await;
+            return;
+        };
+        self.log("init: running");
+        let refresh = Stop::default();
+        let dir = self.0.opts.init_credentials_dir.clone();
+        let result = match self.credentials("/init/github-token", &dir, &refresh).await {
+            Ok(env) => self.run_init(command, env).await,
+            Err(e) => json!({ "error": format!("github token: {e}") }),
+        };
+        refresh.trigger();
+        // Before the result: once it is in, the service may snapshot the box.
+        self.wipe().await;
+        let ok = result.get("error").is_none();
+        self.finish_init(result).await;
+        self.log(&format!("init: {}", if ok { "done" } else { "failed" }));
+    }
+
+    /// Runs `command` with `sh -c` in the work dir, streaming its combined
+    /// output to the service. Returns the result to post.
+    async fn run_init(&self, command: &str, env: EnvChanges) -> Value {
+        let o = &self.0.opts;
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!("exec 2>&1\n{command}")])
+            .current_dir(&o.work_dir)
+            .env_clear()
+            .envs(o.base_env.iter().cloned())
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        for (k, v) in &env {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            };
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return json!({ "error": format!("spawn sh: {e}") }),
+        };
+        let out = drain(child.stdout.take());
+        let tail = Arc::new(Mutex::new(String::new()));
+        let done = Stop::default();
+        let shipper = {
+            let (host, buf, tail, done) =
+                (self.clone(), out.buf.clone(), tail.clone(), done.clone());
+            tokio::spawn(async move {
+                let mut pending: Vec<u8> = vec![];
+                loop {
+                    done.sleep(host.0.opts.ship_interval).await;
+                    let last = done.is_set();
+                    if let Some(b) = buf.lock().unwrap().as_mut() {
+                        pending.append(b);
+                    }
+                    // Ship whole characters; a split one waits for the rest.
+                    let cut = match std::str::from_utf8(&pending) {
+                        Ok(_) => pending.len(),
+                        Err(e) if !last => e.valid_up_to(),
+                        Err(_) => pending.len(),
+                    };
+                    if cut > 0 {
+                        let text = String::from_utf8_lossy(&pending[..cut]).into_owned();
+                        pending.drain(..cut);
+                        {
+                            let mut t = tail.lock().unwrap();
+                            t.push_str(&text);
+                            let keep = self::tail(&t, TAIL).len();
+                            let start = t.len() - keep;
+                            t.drain(..start);
+                        }
+                        if let Err(e) = host.post_init_output(&text).await {
+                            host.log(&format!("init output failed ({e})"));
+                        }
+                    }
+                    if last {
+                        return;
+                    }
+                }
+            })
+        };
+        let pid = child.id();
+        let status = match tokio::time::timeout(o.init_timeout, child.wait()).await {
+            Ok(s) => s.ok(),
+            Err(_) => {
+                if let Some(pid) = pid {
+                    // SAFETY: plain syscall; the command runs in its own process group.
+                    unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+                }
+                let _ = child.wait().await;
+                None
+            }
+        };
+        let timed_out = status.is_none();
+        // Background processes the command started may keep the pipe open.
+        let _ = tokio::time::timeout(PIPE_GRACE, &mut { out.task }).await;
+        done.trigger();
+        let _ = shipper.await;
+        let log_tail = tail.lock().unwrap().clone();
+        match status.and_then(|s| s.code()) {
+            Some(0) => json!({}),
+            Some(code) => json!({ "error": format!("exit {code}"), "logTail": log_tail }),
+            None if timed_out => json!({
+                "error": format!("timed out after {}s", o.init_timeout.as_secs()),
+                "logTail": log_tail,
+            }),
+            None => json!({ "error": "killed by a signal", "logTail": log_tail }),
+        }
+    }
+
     pub async fn run(&self) {
         // A previous process may have died mid-turn and left credentials (and a hold) behind.
         *self.0.held.lock().unwrap() = true;
         self.wipe().await;
+        self.init().await;
         while !self.0.opts.stop.is_set() {
             self.step().await;
         }

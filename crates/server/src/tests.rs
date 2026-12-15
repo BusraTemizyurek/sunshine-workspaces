@@ -404,6 +404,12 @@ struct Setup {
 }
 
 async fn setup() -> Setup {
+    setup_with(None).await
+}
+
+async fn setup_with(init: Option<&str>) -> Setup {
+    let mut ns = NamespaceDef::new("default", BoxSettings::new("fake", "fake"));
+    ns.init = init.map(String::from);
     let fake = Arc::new(fake_runtime());
     let rt: Arc<dyn BoxRuntime> = fake.clone();
     let mut box_env = BTreeMap::new();
@@ -412,6 +418,7 @@ async fn setup() -> Setup {
         runtime_for: Some(Arc::new(move |_: &BoxSettings| Ok(rt.clone()))),
         poll_interval_ms: Some(5),
         box_env,
+        namespaces: vec![ns],
         ..Default::default()
     }));
     let app = build_app(AppState::new(core.clone()), false);
@@ -537,6 +544,96 @@ async fn queues_claims_and_completes_messages_in_order() {
     assert_eq!(statuses, ["done", "failed"]);
     matches(&items[0], &json!({"text": "one", "answer": "hi"}));
     matches(&items[1], &json!({"text": "two", "error": "boom"}));
+}
+
+#[tokio::test]
+async fn runs_the_init_command_before_messages() {
+    let s = setup_with(Some("git clone file:///r .")).await;
+    let ns = get(&s.app, "/api/v1/namespaces/default").await.json();
+    assert_eq!(ns["init"], "git clone file:///r .");
+    let ws = "/api/v1/namespaces/default/workspaces/w";
+    matches(
+        &get(&s.app, ws).await.json(),
+        &json!({"init": {"status": "pending"}}),
+    );
+    post(
+        &s.app,
+        &format!("{ws}/messages"),
+        Some(json!({"text": "hi"})),
+    )
+    .await;
+    assert_eq!(s.agent("GET", "/messages/next", None).await.status, 204);
+
+    let claim = s.agent("GET", "/init", None).await;
+    assert_eq!(claim.status, 200);
+    assert_eq!(
+        claim.json(),
+        json!({"status": "running", "command": "git clone file:///r ."})
+    );
+    assert_eq!(s.agent("GET", "/init/github-token", None).await.status, 404);
+    let out = s
+        .agent("POST", "/init/output", Some(json!({"text": "Cloning\n"})))
+        .await;
+    assert_eq!(out.status, 204);
+    assert_eq!(
+        s.agent("POST", "/init/result", Some(json!({"error": ""})))
+            .await
+            .status,
+        400
+    );
+    let done = s.agent("POST", "/init/result", Some(json!({}))).await;
+    assert_eq!(done.status, 200);
+    matches(&done.json(), &json!({"init": {"status": "done"}}));
+    matches(
+        &s.agent("GET", "/messages/next", None).await.json(),
+        &json!({"text": "hi", "status": "running"}),
+    );
+    let lines = get(&s.app, &format!("{ws}/session")).await.json()["lines"].clone();
+    let types: Vec<String> = lines
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| serde_json::from_str::<Value>(l.as_str().unwrap()).unwrap()["type"].to_string())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "\"workspaces.init\"",
+            "\"workspaces.init.output\"",
+            "\"workspaces.turn\""
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_init_fails_messages() {
+    let s = setup_with(Some("false")).await;
+    let ws = "/api/v1/namespaces/default/workspaces/w";
+    s.agent("GET", "/init", None).await;
+    let res = s
+        .agent(
+            "POST",
+            "/init/result",
+            Some(json!({"error": "exit 1", "logTail": "boom"})),
+        )
+        .await;
+    matches(
+        &res.json(),
+        &json!({"init": {"status": "failed", "error": "exit 1", "logTail": "boom"}}),
+    );
+    let m = post(
+        &s.app,
+        &format!("{ws}/messages"),
+        Some(json!({"text": "hi"})),
+    )
+    .await;
+    matches(
+        &m.json(),
+        &json!({"status": "failed", "error": "init failed: exit 1"}),
+    );
+    // Without init the claim is a 204.
+    let plain = setup().await;
+    assert_eq!(plain.agent("GET", "/init", None).await.status, 204);
 }
 
 #[tokio::test]

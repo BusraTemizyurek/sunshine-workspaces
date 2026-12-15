@@ -315,7 +315,14 @@ fn namespace(issues: &mut Issues, name: &str, v: &Value, path: &[String]) -> Opt
         issues,
         Some(v),
         path,
-        &["box", "defaultTtl", "idleTimeout", "labels", "copilot"],
+        &[
+            "box",
+            "defaultTtl",
+            "idleTimeout",
+            "labels",
+            "copilot",
+            "init",
+        ],
     )?;
     let box_settings = box_settings(issues, map.get("box"), &at(path, "box"));
     let default_ttl = match map.get("defaultTtl") {
@@ -331,6 +338,10 @@ fn namespace(issues: &mut Issues, name: &str, v: &Value, path: &[String]) -> Opt
     let labels = match map.get("labels") {
         None => Some(IndexMap::new()),
         Some(l) => string_map(issues, l, &at(path, "labels")),
+    };
+    let init = match map.get("init") {
+        None => Some(None),
+        Some(v) => non_empty(issues, Some(v), &at(path, "init")).map(Some),
     };
     let app = match map.get("copilot") {
         None => None,
@@ -348,6 +359,7 @@ fn namespace(issues: &mut Issues, name: &str, v: &Value, path: &[String]) -> Opt
     def.labels = labels?;
     def.default_ttl = default_ttl?;
     def.idle_timeout = idle_timeout?;
+    def.init = init?;
     Some(Parsed { def, app })
 }
 
@@ -444,6 +456,22 @@ mod tests {
     fn idle(v: &str) -> Result<Option<String>, String> {
         parse(json!({"namespaces": {"a": {"box": {"type": "fake"}, "idleTimeout": v}}}))
             .map(|d| d[0].idle_timeout.clone())
+    }
+
+    #[test]
+    fn parses_an_optional_init_command() {
+        let init = |v: Value| {
+            parse(json!({"namespaces": {"a": {"box": {"type": "fake"}, "init": v}}}))
+                .map(|d| d[0].init.clone())
+        };
+        assert_eq!(
+            init(json!("git clone https://x/r.git . && pnpm i")).unwrap(),
+            Some("git clone https://x/r.git . && pnpm i".into())
+        );
+        assert!(init(json!("")).unwrap_err().contains("init"));
+        assert!(init(json!(["git"])).is_err());
+        let none = parse(json!({"namespaces": {"a": {"box": {"type": "fake"}}}})).unwrap();
+        assert_eq!(none[0].init, None);
     }
 
     #[test]

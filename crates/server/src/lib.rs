@@ -604,6 +604,99 @@ async fn complete(
     )
 }
 
+/// The workspace's init command, claimed as running if it was pending; `204` without one.
+async fn init_claim(State(s): State<AppState>, h: HeaderMap, Path((ns, key)): NsKey) -> Response {
+    if let Err(r) = authorize(&s, &h, &ns, &key).await {
+        return r;
+    }
+    match s
+        .traced(
+            "core.messages.initClaim",
+            s.core.messages.init_claim(&ctx_of(&h), &ns, &key),
+        )
+        .await
+    {
+        Ok(Some(c)) => json(200, &c),
+        Ok(None) => empty(204),
+        Err(e) => core_error(&e),
+    }
+}
+
+async fn init_output(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path((ns, key)): NsKey,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = authorize(&s, &h, &ns, &key).await {
+        return r;
+    }
+    let text = match zod::init_output(&body_json(&body)) {
+        Ok(t) => t,
+        Err(i) => return issues(i),
+    };
+    match s
+        .traced(
+            "core.messages.initOutput",
+            s.core.messages.init_output(&ctx_of(&h), &ns, &key, &text),
+        )
+        .await
+    {
+        Ok(()) => empty(204),
+        Err(e) => core_error(&e),
+    }
+}
+
+async fn init_result(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path((ns, key)): NsKey,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = authorize(&s, &h, &ns, &key).await {
+        return r;
+    }
+    let (error, log_tail) = match zod::init_result(&body_json(&body)) {
+        Ok(r) => r,
+        Err(i) => return issues(i),
+    };
+    reply(
+        200,
+        s.traced(
+            "core.messages.initResult",
+            s.core
+                .messages
+                .init_result(&ctx_of(&h), &ns, &key, error, log_tail),
+        )
+        .await,
+    )
+}
+
+async fn init_github_token(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path((ns, key)): NsKey,
+) -> Response {
+    if let Err(r) = authorize(&s, &h, &ns, &key).await {
+        return r;
+    }
+    match s
+        .traced(
+            "core.github.initToken",
+            s.core.github.init_token(&ctx_of(&h), &ns, &key),
+        )
+        .await
+    {
+        Ok(t) => {
+            let mut res = json(200, &t);
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
+        Err(e) => core_error(&e),
+    }
+}
+
 /// Exchanges a box token from before a memory-snapshot resume for a new one.
 async fn rotate_token(State(s): State<AppState>, h: HeaderMap, Path((ns, key)): NsKey) -> Response {
     match s
@@ -684,6 +777,10 @@ pub fn internal_routes() -> Router<AppState> {
         )
         .route(&format!("{ws}/messages/{{id}}/result"), post(complete))
         .route(&format!("{ws}/token"), post(rotate_token))
+        .route(&format!("{ws}/init"), get(init_claim))
+        .route(&format!("{ws}/init/output"), post(init_output))
+        .route(&format!("{ws}/init/result"), post(init_result))
+        .route(&format!("{ws}/init/github-token"), get(init_github_token))
         .route(
             &format!("{ws}/hibernate-hold"),
             put(set_hibernate_hold).delete(clear_hibernate_hold),

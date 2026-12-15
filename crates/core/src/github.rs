@@ -334,6 +334,28 @@ impl Github {
         }
     }
 
+    /// A fresh installation token for a workspace's running init command.
+    pub async fn init_token(&self, _ctx: &Ctx, ns: &str, key: &str) -> CoreResult<GithubToken> {
+        let Some(app) = self.0.apps.get(ns) else {
+            return err(
+                ErrorKind::NotFound,
+                format!("Namespace '{ns}' has no GitHub App configured"),
+            );
+        };
+        let w = self.0.store.get_workspace(ns, key).await?;
+        let status = w.and_then(|w| w.value.init.map(|i| i.status));
+        if status != Some(crate::types::InitStatus::Running) {
+            return err(
+                ErrorKind::Conflict,
+                format!("Init of '{key}' is not running"),
+            );
+        }
+        match self.mint(ns, app, &init_token_id(ns, key)).await {
+            Ok(r) => r,
+            Err(e) => err(ErrorKind::Unavailable, format!("GitHub: {e}")),
+        }
+    }
+
     /// Revokes every token issued for `message_id`. Never fails.
     pub async fn release(&self, message_id: &str) {
         let tokens = self
@@ -355,4 +377,9 @@ impl Github {
         });
         futures::future::join_all(revokes).await;
     }
+}
+
+/// Tokens minted for a workspace's init are tracked under this id (message ids are numeric).
+pub fn init_token_id(ns: &str, key: &str) -> String {
+    format!("init:{ns}/{key}")
 }

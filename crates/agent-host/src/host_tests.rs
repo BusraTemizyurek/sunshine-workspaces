@@ -130,6 +130,7 @@ struct Extra {
     env: Vec<(&'static str, &'static str)>,
     github_tokens: Vec<&'static str>,
     credentials_dir: Option<PathBuf>,
+    init_credentials_dir: Option<PathBuf>,
 }
 
 async fn setup(name: &str, script: Vec<Reply>, agent_cmd: Option<&str>, extra: Extra) -> Setup {
@@ -148,6 +149,9 @@ async fn setup(name: &str, script: Vec<Reply>, agent_cmd: Option<&str>, extra: E
     opts.token_refresh = Duration::from_millis(100);
     opts.log = Arc::new(|_| {});
     opts.credentials_dir = extra.credentials_dir;
+    opts.init_credentials_dir = extra
+        .init_credentials_dir
+        .unwrap_or_else(|| home.with_file_name(format!("{name}-init-credentials")));
     for (k, v) in extra.env {
         opts.base_env.retain(|(name, _)| name != k);
         opts.base_env.push((k.into(), v.into()));
@@ -561,4 +565,150 @@ async fn holds_hibernate_before_reporting_when_credentials_cannot_be_wiped() {
         .unwrap()
         .contains("could not wipe credentials"));
     assert!(calls[2].url.ends_with("/result"));
+}
+
+fn init_claim(command: &str) -> Reply {
+    ok(json!({"status": "running", "command": command}))
+}
+
+fn bare_repo(dir: &Path) -> String {
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let sh = |c: &str| {
+        let ok = std::process::Command::new("sh")
+            .args(["-c", c])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "{c}");
+    };
+    sh("cd src && git init -q && echo hi > AGENTS.md && git add . && git -c user.name=t -c user.email=t@t commit -qm init && git clone -q --bare . ../repo.git");
+    format!("file://{}/repo.git", dir.display())
+}
+
+#[tokio::test]
+async fn runs_the_init_command_once_in_the_work_dir_and_streams_its_output() {
+    let repos = scratch("init-repos");
+    let url = bare_repo(&repos);
+    let cmd = format!("git clone -q {url} . && echo cloned && cat AGENTS.md");
+    let s = setup(
+        "init",
+        vec![init_claim(&cmd), ok(json!({})), ok(json!({}))],
+        None,
+        Extra::default(),
+    )
+    .await;
+    s.host.init().await;
+    assert!(s.home.join("AGENTS.md").exists());
+    let calls = s.svc.calls();
+    assert!(calls[0].url.ends_with("/k1/init"));
+    let output: String = calls
+        .iter()
+        .filter(|c| c.url.ends_with("/init/output"))
+        .map(|c| {
+            serde_json::from_str::<Value>(&c.body).unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(output, "cloned\nhi\n");
+    let result = calls
+        .iter()
+        .find(|c| c.url.ends_with("/init/result"))
+        .unwrap();
+    assert_eq!(result.body, "{}");
+    // A restart doesn't run it again: the local marker re-posts the result.
+    let n = calls.len();
+    s.host.init().await;
+    let calls = s.svc.calls();
+    assert_eq!(calls.len(), n + 1);
+    assert!(calls[n].url.ends_with("/init/result"));
+}
+
+#[tokio::test]
+async fn reports_a_failed_init_with_its_log_tail() {
+    let s = setup(
+        "init-fail",
+        vec![
+            init_claim("echo oops >&2; exit 3"),
+            ok(json!({})),
+            ok(json!({})),
+        ],
+        None,
+        Extra::default(),
+    )
+    .await;
+    s.host.init().await;
+    let c = s
+        .svc
+        .calls()
+        .into_iter()
+        .find(|c| c.url.ends_with("/init/result"))
+        .unwrap();
+    let body: Value = serde_json::from_str(&c.body).unwrap();
+    assert_eq!(body, json!({"error": "exit 3", "logTail": "oops\n"}));
+}
+
+#[tokio::test]
+async fn fails_an_init_lost_in_a_restart_instead_of_running_it_again() {
+    // Already running: the service holds the command back.
+    let s = setup(
+        "init-lost",
+        vec![ok(json!({"status": "running"})), ok(json!({}))],
+        None,
+        Extra::default(),
+    )
+    .await;
+    s.host.init().await;
+    assert_eq!(s.svc.result(), json!({"error": INIT_RESTARTED_ERROR}));
+}
+
+#[tokio::test]
+async fn skips_init_when_the_service_says_it_finished_or_there_is_none() {
+    let s = setup(
+        "init-none",
+        vec![ok(json!({"status": "done"}))],
+        None,
+        Extra::default(),
+    )
+    .await;
+    s.host.init().await;
+    s.host.init().await;
+    // First: claim says done. Second: local marker has no result, asks again (204).
+    assert_eq!(s.svc.calls().len(), 2);
+}
+
+#[tokio::test]
+async fn hands_init_github_credentials_and_wipes_them_after() {
+    let creds = scratch("init-creds-dir").join("init");
+    let s = setup(
+        "init-creds",
+        vec![
+            init_claim("printf 'protocol=https\nhost=github.com\n\n' | git credential fill > seen"),
+            ok(json!({})),
+            ok(json!({})),
+        ],
+        None,
+        Extra {
+            github_tokens: vec!["ghs_init"],
+            init_credentials_dir: Some(creds.clone()),
+            ..Extra::default()
+        },
+    )
+    .await;
+    s.host.init().await;
+    // The work dir only holds what the command wrote (and the host's state after).
+    let mut entries: Vec<_> = std::fs::read_dir(&s.home)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, [".ws", "seen"]);
+    assert!(std::fs::read_to_string(s.home.join("seen"))
+        .unwrap()
+        .contains("password=ghs_init"));
+    assert!(!creds.exists());
+    assert_eq!(s.svc.result(), json!({}));
 }

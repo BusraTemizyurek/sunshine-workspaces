@@ -447,6 +447,8 @@ impl Lifecycle {
                     Ok(c.state == WorkspaceState::Ready
                         // The host couldn't wipe credentials: don't snapshot them.
                         && c.hibernate_hold.is_none()
+                        // A snapshot mid-init would cut the command off.
+                        && !c.init_active()
                         && idle_before.is_none_or(|b| parse_f(&c.last_active_at) <= b)
                         // Sending a message touches the record, so this check and the CAS are atomic.
                         && !self
@@ -536,6 +538,12 @@ impl Lifecycle {
             return err(
                 ErrorKind::Conflict,
                 format!("Workspace '{key}' runs on a box that can't hibernate"),
+            );
+        }
+        if current.value.init_active() {
+            return err(
+                ErrorKind::Conflict,
+                format!("Workspace '{key}' is still running its init command"),
             );
         }
         if let Some(reason) = &current.value.hibernate_hold {

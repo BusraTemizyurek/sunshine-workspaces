@@ -169,3 +169,32 @@ fn formats_the_detail_as_json_stringify_with_two_spaces() {
     let empty_path = workspace_body(&json!(null)).err().unwrap().message();
     assert!(empty_path.contains("\"path\": [],"), "{empty_path}");
 }
+
+#[test]
+fn reports_init_result_and_output_issues() {
+    assert_eq!(init_result(&json!({})).unwrap(), (None, None));
+    assert_eq!(
+        init_result(&json!({"error": "e", "logTail": "t"})).unwrap(),
+        (Some("e".into()), Some("t".into()))
+    );
+    assert_eq!(
+        issues_of(init_result(&json!({"error": ""}))),
+        json!([{"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":["error"],"message":"Too small: expected string to have >=1 characters"}])
+    );
+    assert_eq!(
+        issues_of(init_result(&json!({"error": 1, "logTail": null}))),
+        json!([
+            {"expected":"string","code":"invalid_type","path":["error"],"message":"Invalid input: expected string, received number"},
+            {"expected":"string","code":"invalid_type","path":["logTail"],"message":"Invalid input: expected string, received null"}
+        ])
+    );
+    assert_eq!(
+        issues_of(init_result(&json!({"x": 1}))),
+        json!([{"code":"unrecognized_keys","keys":["x"],"path":[],"message":"Unrecognized key: \"x\""}])
+    );
+    assert_eq!(
+        issues_of(init_output(&json!({"text": 1}))),
+        json!([{"expected":"string","code":"invalid_type","path":["text"],"message":"Invalid input: expected string, received number"}])
+    );
+    assert_eq!(init_output(&json!({"text": "a", "y": 1})).unwrap(), "a");
+}

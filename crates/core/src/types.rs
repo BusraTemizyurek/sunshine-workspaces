@@ -45,6 +45,42 @@ pub struct WorkspaceError {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InitStatus {
+    Pending,
+    Running,
+    Done,
+    Failed,
+}
+
+/// The namespace's `init` command for one workspace; runs once, when its box is first created.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceInit {
+    pub status: InitStatus,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub finished_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+    /// The end of the command's output, kept when it fails.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub log_tail: Option<String>,
+}
+
+/// What the agent host gets from `GET init`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitClaim {
+    pub status: InitStatus,
+    /// Only on the claim that moved it to running: a host that sees `running`
+    /// without it restarted mid-init and must not run it again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
@@ -59,6 +95,8 @@ pub struct Workspace {
     pub expires_at: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<WorkspaceError>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub init: Option<WorkspaceInit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -107,9 +145,21 @@ pub struct StoredWorkspace {
     pub state_since: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<WorkspaceError>,
+    /// The namespace's `init` command when the workspace was created.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub init_command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub init: Option<WorkspaceInit>,
 }
 
 impl StoredWorkspace {
+    /// Whether the init command has yet to finish.
+    pub fn init_active(&self) -> bool {
+        matches!(
+            self.init.as_ref().map(|i| i.status),
+            Some(InitStatus::Pending | InitStatus::Running)
+        )
+    }
     pub fn wire(&self) -> Workspace {
         Workspace {
             key: self.key.clone(),
@@ -122,6 +172,7 @@ impl StoredWorkspace {
             last_active_at: self.last_active_at.clone(),
             expires_at: self.expires_at.clone(),
             error: self.error.clone(),
+            init: self.init.clone(),
         }
     }
     pub fn summary(&self) -> WorkspaceSummary {
@@ -383,6 +434,8 @@ pub struct Namespace {
     #[serde(rename = "box")]
     pub box_summary: NamespaceBox,
     pub github_app: bool,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub init: Option<String>,
     pub workspace_count: f64,
 }
 

@@ -86,6 +86,9 @@ export type View = {
   entryCount: number;
 };
 
+/** Init output chunks merge into one block; keep its tail. */
+const MAX_INIT_OUTPUT = 64 * 1024;
+
 const HIDDEN_SYSTEM = new Set([
   "session_start",
   "session_resume",
@@ -371,7 +374,17 @@ const buildTurn = (
             break;
           }
           const last = items.at(-1);
-          if (last?.kind === "system" && last.subtype === e.subtype && last.text === e.text) {
+          if (
+            e.subtype === "init_output" &&
+            last?.kind === "system" &&
+            last.subtype === e.subtype
+          ) {
+            last.text = (last.text + e.text).slice(-MAX_INIT_OUTPUT);
+          } else if (
+            last?.kind === "system" &&
+            last.subtype === e.subtype &&
+            last.text === e.text
+          ) {
             last.count++;
           } else {
             items.push({

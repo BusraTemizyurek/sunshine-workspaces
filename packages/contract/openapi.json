@@ -1133,6 +1133,9 @@
           },
           "githubApp": {
             "type": "boolean"
+          },
+          "init": {
+            "type": "string"
           }
         },
         "required": [
@@ -1784,6 +1787,35 @@
             },
             "required": [
               "title"
+            ]
+          },
+          "init": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "running",
+                  "done",
+                  "failed"
+                ]
+              },
+              "startedAt": {
+                "type": "string"
+              },
+              "finishedAt": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              },
+              "logTail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
             ]
           }
         },

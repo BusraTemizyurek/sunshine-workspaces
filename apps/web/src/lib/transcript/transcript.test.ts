@@ -244,6 +244,47 @@ describe("normalizer", () => {
 });
 
 describe("buildView", () => {
+  it("shows the init command and merges its output into one block", () => {
+    const init = (type: string, data: Record<string, unknown>) =>
+      JSON.stringify({
+        type,
+        ts: "2026-01-01T00:00:00.000Z",
+        data,
+      });
+    const { items } = view([
+      init("workspaces.init", {
+        command: "git clone x .",
+      }),
+      init("workspaces.init.output", {
+        text: "Cloning\n",
+      }),
+      init("workspaces.init.output", {
+        text: "done\n",
+      }),
+      turn("m1"),
+    ]);
+    const system = items.flatMap((i) =>
+      i.kind === "system"
+        ? [
+            [
+              i.subtype,
+              i.text,
+            ],
+          ]
+        : [],
+    );
+    expect(system).toEqual([
+      [
+        "init",
+        "Init: git clone x .",
+      ],
+      [
+        "init_output",
+        "Cloning\ndone\n",
+      ],
+    ]);
+  });
+
   it("absorbs the first user message into the turn header", () => {
     const v = view(
       [
