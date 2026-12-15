@@ -7,7 +7,7 @@ and React for the web UI. The wire contract is the zod schemas in
 | Part | Choice |
 |---|---|
 | Runtime | Rust stable (tokio); Node 24 LTS for the web build and the Copilot CLI in the box image |
-| Workspaces Service | axum on tokio; request validation matches the zod schemas in `packages/contract` (OpenAPI generation is planned) |
+| Workspaces Service | axum on tokio; request validation matches the zod schemas in `packages/contract`, which also generate the OpenAPI 3.1 spec it serves |
 | Shared types | `packages/contract` (zod) for the Web UI and TS clients; Rust types in `ws-core` mirror it |
 | Store | Behind a key-value interface: SQLite (rusqlite, bundled) implemented, with session logs in local `.jsonl` files behind a separate transcript interface; hosted backends such as Postgres or Cosmos DB are future work |
 | Inbox (planned) | In the store (low message volume, no separate broker) |

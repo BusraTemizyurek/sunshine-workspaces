@@ -4,9 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b && node scripts/openapi.ts",
+    "check:openapi": "node scripts/openapi.ts --check"
   },
   "devDependencies": {
+    "@apidevtools/swagger-parser": "13.1.0",
     "@types/node": "catalog:",
     "typescript": "catalog:"
   },

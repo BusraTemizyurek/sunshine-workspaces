@@ -619,3 +619,31 @@ async fn deletes_messages_with_the_workspace() {
         .json();
     assert_eq!(list["items"], json!([]));
 }
+
+#[test]
+fn openapi_describes_exactly_the_public_routes() {
+    let spec: Value = serde_json::from_str(OPENAPI).unwrap();
+    let mut documented = std::collections::BTreeSet::new();
+    for (path, ops) in spec["paths"].as_object().unwrap() {
+        for method in ops.as_object().unwrap().keys() {
+            documented.insert(format!("{} {path}", method.to_uppercase()));
+        }
+    }
+    let routed: std::collections::BTreeSet<String> = public_route_table()
+        .into_iter()
+        .map(|(m, p, _)| format!("{m} {p}"))
+        .collect();
+    assert_eq!(routed, documented);
+}
+
+#[tokio::test]
+async fn serves_the_openapi_document_and_docs() {
+    let app = make();
+    let res = get(&app, "/api/v1/openapi.json").await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.headers["content-type"], "application/json");
+    assert_eq!(res.json()["openapi"], "3.1.0");
+    let docs = get(&app, "/api/v1/docs").await;
+    assert_eq!(docs.status, 200);
+    assert!(docs.body.contains("/api/v1/openapi.json"));
+}
