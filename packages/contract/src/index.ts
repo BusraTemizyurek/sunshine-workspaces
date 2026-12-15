@@ -557,6 +557,20 @@ export const NamespaceMetrics = z.object({
 });
 export type NamespaceMetrics = z.infer<typeof NamespaceMetrics>;
 
+/** The signed-in caller, from the identity provider's token. */
+export const Caller = z.object({
+  sub: z.string(),
+  oid: z.string().optional(),
+  name: z.string().optional(),
+});
+export type Caller = z.infer<typeof Caller>;
+
+/** `user` is `null` when the server runs without auth. */
+export const Me = z.object({
+  user: Caller.nullable(),
+});
+export type Me = z.infer<typeof Me>;
+
 export const Problem = z.object({
   type: z.string(),
   title: z.string(),

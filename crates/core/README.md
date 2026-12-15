@@ -26,6 +26,8 @@ When a message finishes (`complete`, or failed as lost), `usage.rs` derives its 
 
 `auth::oidc_authenticator(OidcConfig, fetch)` validates API bearer tokens (`docs/design/auth.md`): signature against the issuer's JWKS (discovered, cached, refetched on an unknown `kid`), `iss`, `aud`, `exp`/`nbf`. It returns the `Caller` (`sub`, `oid`, `name`), which transports put in `Ctx.caller` for audit only; there is no authorization. Missing or invalid tokens are `Unauthorized`, an unreachable issuer `Unavailable`.
 
+`login.rs` is web UI sign-in: `Authenticator::begin_login` builds the authorize URL (PKCE `S256`, `state`, `nonce`) and returns the `LoginState` the caller keeps; `finish_login` checks `state`, redeems the code at the token endpoint and validates the ID token (`aud` = client id, `nonce`); `logout_url` uses the issuer's `end_session_endpoint`. `sign`/`unsign` make HMAC-SHA256 signed, expiring values (sessions, login state) with a key from `session_key`. Cookies are the transport's job.
+
 ## Boundaries
 
 No HTTP or other transport concerns. No reading config or env; dependencies are passed in.

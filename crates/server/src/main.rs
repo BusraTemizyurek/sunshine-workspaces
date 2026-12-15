@@ -13,11 +13,13 @@ use ws_box_docker::{
 };
 use ws_core::auth::{oidc_authenticator, Authenticator, OidcConfig};
 use ws_core::github::default_fetch;
+use ws_core::login::{session_key, LoginConfig};
 use ws_core::{
     create_core, start_expiry_loop, start_reaper_loop, Core, CoreDeps, Ctx, NamespaceDef,
     RuntimeFor, Store,
 };
 use ws_server::config::{no_secrets, parse_config, SecretRef};
+use ws_server::login::Login;
 use ws_server::{build_app, build_internal_app, AppState, Web};
 use ws_store::{Backend, TranscriptStore};
 use ws_telemetry::{log, start_telemetry, Level, Telemetry, TelemetryOptions};
@@ -223,6 +225,46 @@ fn authenticator(hostname: &str) -> Result<Option<Authenticator>, String> {
     }
 }
 
+/// Web UI sign-in, on when `WORKSPACES_AUTH=oidc` and `WORKSPACES_OIDC_CLIENT_ID` is set.
+fn login(auth: &Option<Authenticator>, port: u16) -> Result<Option<Login>, String> {
+    let Some(client_id) = env("WORKSPACES_OIDC_CLIENT_ID").filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    if auth.is_none() {
+        return Err("WORKSPACES_OIDC_CLIENT_ID needs WORKSPACES_AUTH=oidc".into());
+    }
+    let public_url = env("WORKSPACES_PUBLIC_URL")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| format!("http://localhost:{port}"))
+        .trim_end_matches('/')
+        .to_string();
+    let secret = env("WORKSPACES_SESSION_KEY").filter(|v| !v.is_empty());
+    if secret.is_none() {
+        log(
+            Level::Warn,
+            "WORKSPACES_SESSION_KEY is not set: using a random key, so sign-ins end on restart and don't work across replicas",
+            Map::new(),
+        );
+    }
+    let mut scopes = "openid profile email".to_string();
+    if let Some(extra) = env("WORKSPACES_OIDC_SCOPES").filter(|v| !v.is_empty()) {
+        scopes = format!("{scopes} {extra}");
+    }
+    info(&format!(
+        "web sign-in: redirect URI {public_url}/auth/callback"
+    ));
+    Ok(Some(Login {
+        cfg: LoginConfig {
+            client_id,
+            client_secret: env("WORKSPACES_OIDC_CLIENT_SECRET").filter(|v| !v.is_empty()),
+            redirect_uri: format!("{public_url}/auth/callback"),
+            scopes,
+        },
+        key: Arc::new(session_key(secret.as_deref())),
+        public_url,
+    }))
+}
+
 fn web() -> Web {
     match env("WORKSPACES_WEB_ROOT") {
         Some(root) => Web::Dir(PathBuf::from(root)),
@@ -279,6 +321,7 @@ async fn main() {
         .unwrap_or_else(|| format!("http://host.docker.internal:{internal_port}"));
 
     let auth = authenticator(&hostname).unwrap_or_else(|e| fail(&e));
+    let login = login(&auth, port).unwrap_or_else(|e| fail(&e));
 
     let mut box_env = BTreeMap::from([("WORKSPACES_URL".to_string(), internal_url.clone())]);
     // Temporary: the box's agent auth (Copilot CLI, Claude Code) comes straight from the server env.
@@ -348,6 +391,7 @@ async fn main() {
         telemetry: telemetry.clone(),
         web: Some(web()),
         auth,
+        login,
     };
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let serve = |l: tokio::net::TcpListener, app: axum::Router| {

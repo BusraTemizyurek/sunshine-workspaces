@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::github::{Fetch, FetchRequest};
+use crate::login::form_encode;
 use crate::{err, CoreResult, Ctx, ErrorKind};
 
 /// Who called the API, from the token's claims. For audit and display only.
@@ -46,9 +47,21 @@ impl OidcConfig {
     }
 }
 
+/// The issuer's endpoints, from `/.well-known/openid-configuration`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Discovery {
+    pub jwks_uri: String,
+    #[serde(default)]
+    pub authorization_endpoint: Option<String>,
+    #[serde(default)]
+    pub token_endpoint: Option<String>,
+    #[serde(default)]
+    pub end_session_endpoint: Option<String>,
+}
+
 #[derive(Default)]
 struct Keys {
-    jwks_uri: Option<String>,
+    discovery: Option<Discovery>,
     keys: HashMap<String, (DecodingKey, Option<Algorithm>)>,
     fetched_at: Option<Instant>,
 }
@@ -84,6 +97,7 @@ struct Claims {
     sub: String,
     oid: Option<String>,
     name: Option<String>,
+    nonce: Option<String>,
 }
 
 fn unauthorized<T>(message: impl Into<String>) -> CoreResult<T> {
@@ -96,6 +110,17 @@ impl Authenticator {
         let Some(token) = token.filter(|t| !t.is_empty()) else {
             return unauthorized("Missing bearer token");
         };
+        let audiences = self.cfg.audiences.clone();
+        self.verify(token, &audiences, None).await
+    }
+
+    /// Checks a JWT from the issuer for one of `audiences` (and `nonce`, for ID tokens).
+    pub(crate) async fn verify(
+        &self,
+        token: &str,
+        audiences: &[String],
+        nonce: Option<&str>,
+    ) -> CoreResult<Caller> {
         let Ok(header) = decode_header(token) else {
             return unauthorized("Malformed token");
         };
@@ -108,11 +133,14 @@ impl Authenticator {
         }
         let mut v = Validation::new(header.alg);
         v.set_issuer(&[&self.cfg.issuer]);
-        v.set_audience(&self.cfg.audiences);
+        v.set_audience(audiences);
         v.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
         v.validate_nbf = true;
         v.leeway = self.cfg.leeway.as_secs();
         match decode::<Claims>(token, &key, &v) {
+            Ok(d) if nonce.is_some() && d.claims.nonce.as_deref() != nonce => {
+                unauthorized("Invalid token: nonce mismatch")
+            }
             Ok(d) => Ok(Caller {
                 sub: d.claims.sub,
                 oid: d.claims.oid,
@@ -120,6 +148,25 @@ impl Authenticator {
             }),
             Err(e) => unauthorized(format!("Invalid token: {e}")),
         }
+    }
+
+    /// The issuer's discovery document, fetched once.
+    pub async fn discovery(&self) -> CoreResult<Discovery> {
+        let mut keys = self.keys.lock().await;
+        self.discover(&mut keys).await
+    }
+
+    async fn discover(&self, keys: &mut Keys) -> CoreResult<Discovery> {
+        if let Some(d) = &keys.discovery {
+            return Ok(d.clone());
+        }
+        let url = format!(
+            "{}/.well-known/openid-configuration",
+            self.cfg.issuer.trim_end_matches('/')
+        );
+        let d: Discovery = self.get_json(&url).await?;
+        keys.discovery = Some(d.clone());
+        Ok(d)
     }
 
     /// The signing key for `kid`, refetching the JWKS when the kid is unknown
@@ -142,21 +189,7 @@ impl Authenticator {
     }
 
     async fn refresh(&self, keys: &mut Keys) -> CoreResult<()> {
-        let jwks_uri = match &keys.jwks_uri {
-            Some(u) => u.clone(),
-            None => {
-                let url = format!(
-                    "{}/.well-known/openid-configuration",
-                    self.cfg.issuer.trim_end_matches('/')
-                );
-                let doc: serde_json::Value = self.get_json(&url).await?;
-                let Some(u) = doc.get("jwks_uri").and_then(|u| u.as_str()) else {
-                    return err(ErrorKind::Unavailable, "OIDC discovery has no jwks_uri");
-                };
-                keys.jwks_uri = Some(u.to_string());
-                u.to_string()
-            }
-        };
+        let jwks_uri = self.discover(keys).await?.jwks_uri;
         let set: JwkSet = self.get_json(&jwks_uri).await?;
         keys.keys = set
             .keys
@@ -172,6 +205,33 @@ impl Authenticator {
             .collect();
         keys.fetched_at = Some(Instant::now());
         Ok(())
+    }
+
+    pub(crate) async fn post_form<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        form: &[(&str, &str)],
+    ) -> CoreResult<T> {
+        let body = form_encode(form);
+        match (self.fetch)(FetchRequest {
+            method: "POST".into(),
+            url: url.into(),
+            headers: vec![
+                (
+                    "content-type".into(),
+                    "application/x-www-form-urlencoded".into(),
+                ),
+                ("accept".into(), "application/json".into()),
+            ],
+            body: Some(body),
+        })
+        .await
+        {
+            Ok(r) if r.status == 200 => serde_json::from_str(&r.body)
+                .or_else(|e| unauthorized(format!("Token response: {e}"))),
+            Ok(r) => unauthorized(format!("Token endpoint: HTTP {}", r.status)),
+            Err(e) => err(ErrorKind::Unavailable, format!("Token endpoint: {e}")),
+        }
     }
 
     async fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> CoreResult<T> {

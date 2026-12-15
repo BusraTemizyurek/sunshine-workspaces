@@ -192,6 +192,18 @@ code,
   color: var(--faint);
 }
 
+.topbar-user {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.topbar-user-name {
+  color: var(--muted);
+}
+
 .spacer {
   flex: 1;
 }

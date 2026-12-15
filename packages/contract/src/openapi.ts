@@ -186,6 +186,17 @@ const routes: Route[] = [
       400,
     ],
   },
+  {
+    method: "get",
+    path: "/api/v1/me",
+    operationId: "getMe",
+    summary: "The signed-in caller",
+    status: 200,
+    response: c.Me,
+    errors: [
+      401,
+    ],
+  },
 ];
 
 /** Response schemas named under `#/components/schemas`. */
@@ -202,6 +213,7 @@ const named: Record<string, z.ZodType> = {
   MessageList: c.MessageList,
   SendMessage: c.SendMessage,
   SessionPage: c.SessionPage,
+  Me: c.Me,
   Problem: c.Problem,
 };
 
@@ -227,6 +239,7 @@ const strip = (s: Record<string, unknown>) => {
 
 const STATUS_TEXT: Record<number, string> = {
   400: "Invalid request",
+  401: "Missing or invalid credentials",
   404: "Not found",
   409: "Conflict with the workspace's state",
   500: "Internal error",

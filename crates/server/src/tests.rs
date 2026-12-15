@@ -763,6 +763,7 @@ mod oidc {
     use super::*;
 
     const AUD: &str = "api://workspaces";
+    const CLIENT: &str = "web-client";
 
     fn keys() -> &'static [RsaPrivateKey; 2] {
         static K: OnceLock<[RsaPrivateKey; 2]> = OnceLock::new();
@@ -789,20 +790,46 @@ mod oidc {
             "kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig",
             "n": b64(&k.n().to_bytes_be()), "e": b64(&k.e().to_bytes_be()),
         }]});
-        let disco = json!({ "issuer": base, "jwks_uri": format!("{base}/keys") });
+        let disco = json!({
+            "issuer": base, "jwks_uri": format!("{base}/keys"),
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+            "end_session_endpoint": format!("{base}/logout"),
+        });
         let h = hits.clone();
-        let app = Router::new()
-            .route(
-                "/.well-known/openid-configuration",
-                axum::routing::get(move || async move { axum::Json(disco) }),
-            )
-            .route(
-                "/keys",
-                axum::routing::get(move || {
-                    h.fetch_add(1, Ordering::SeqCst);
-                    async move { axum::Json(jwks) }
-                }),
-            );
+        let iss = base.clone();
+        let app =
+            Router::new()
+                .route(
+                    "/token",
+                    axum::routing::post(
+                        move |axum::Form(f): axum::Form<
+                            std::collections::HashMap<String, String>,
+                        >| async move {
+                            // The test passes the nonce as the code.
+                            if f.get("client_secret").map(String::as_str) != Some("shh")
+                                || f.get("code_verifier").is_none_or(|v| v.len() < 43)
+                            {
+                                return Err(StatusCode::BAD_REQUEST);
+                            }
+                            let mut c = claims(&iss);
+                            c["aud"] = CLIENT.into();
+                            c["nonce"] = f["code"].clone().into();
+                            Ok(axum::Json(json!({ "id_token": token(0, "k1", c) })))
+                        },
+                    ),
+                )
+                .route(
+                    "/.well-known/openid-configuration",
+                    axum::routing::get(move || async move { axum::Json(disco) }),
+                )
+                .route(
+                    "/keys",
+                    axum::routing::get(move || {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        async move { axum::Json(jwks) }
+                    }),
+                );
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         (base, hits)
     }
@@ -932,5 +959,213 @@ mod oidc {
             ),
             ("user-1", Some("oid-1"), Some("Ada"))
         );
+    }
+
+    // ---- web UI sign-in ----
+
+    use ws_core::login::{session_key, LoginConfig};
+
+    async fn login_app() -> (Router, String) {
+        let (iss, _) = issuer().await;
+        let core = create_core(CoreDeps {
+            namespaces: vec![NamespaceDef::new(
+                "team-a",
+                BoxSettings::new("fake", "fake"),
+            )],
+            ..Default::default()
+        });
+        let mut state = AppState::new(Arc::new(core));
+        state.auth = Some(oidc_authenticator(
+            OidcConfig::new(iss.clone(), vec![AUD.into()]),
+            default_fetch(),
+        ));
+        state.login = Some(crate::login::Login {
+            cfg: LoginConfig {
+                client_id: CLIENT.into(),
+                client_secret: Some("shh".into()),
+                redirect_uri: "https://ws.example/auth/callback".into(),
+                scopes: "openid profile email".into(),
+            },
+            key: Arc::new(session_key(Some("test-key"))),
+            public_url: "https://ws.example".into(),
+        });
+        (build_app(state, true), iss)
+    }
+
+    fn cookies(r: &Res) -> Vec<String> {
+        r.headers
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// `name=value` from a response's Set-Cookie headers.
+    fn cookie(r: &Res, name: &str) -> String {
+        cookies(r)
+            .into_iter()
+            .find(|c| c.starts_with(&format!("{name}=")))
+            .unwrap_or_else(|| panic!("no {name} cookie"))
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string()
+    }
+
+    fn param(url: &str, name: &str) -> String {
+        reqwest::Url::parse(url)
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == name)
+            .unwrap()
+            .1
+            .into_owned()
+    }
+
+    async fn with_cookie(app: &Router, method: &str, path: &str, cookie: &str, csrf: bool) -> Res {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("cookie", cookie);
+        if csrf {
+            req = req.header("x-requested-with", "fetch");
+        }
+        let res = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        Res {
+            status,
+            headers,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
+
+    /// Runs `/auth/login` and `/auth/callback`; returns the callback response.
+    async fn sign_in(app: &Router, return_to: &str) -> Res {
+        let r = get(app, &format!("/auth/login?returnTo={return_to}")).await;
+        let authorize = r.headers["location"].to_str().unwrap().to_string();
+        let login = cookie(&r, "ws_login");
+        let (state, nonce) = (param(&authorize, "state"), param(&authorize, "nonce"));
+        with_cookie(
+            app,
+            "GET",
+            &format!("/auth/callback?code={nonce}&state={state}"),
+            &login,
+            false,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn login_redirects_to_the_issuer_with_pkce_state_and_nonce() {
+        let (app, iss) = login_app().await;
+        let r = get(&app, "/auth/login?returnTo=/namespaces").await;
+        assert_eq!(r.status, 302);
+        let to = r.headers["location"].to_str().unwrap();
+        assert!(to.starts_with(&format!("{iss}/authorize?")), "{to}");
+        assert_eq!(param(to, "response_type"), "code");
+        assert_eq!(param(to, "client_id"), CLIENT);
+        assert_eq!(
+            param(to, "redirect_uri"),
+            "https://ws.example/auth/callback"
+        );
+        assert_eq!(param(to, "code_challenge_method"), "S256");
+        assert_eq!(param(to, "scope"), "openid profile email");
+        assert!(!param(to, "state").is_empty() && !param(to, "nonce").is_empty());
+        let set = cookies(&r).join("\n");
+        assert!(set.contains("HttpOnly") && set.contains("Secure") && set.contains("SameSite=Lax"));
+    }
+
+    #[tokio::test]
+    async fn callback_sets_a_session_that_authenticates_the_api() {
+        let (app, _) = login_app().await;
+        let r = sign_in(&app, "/namespaces").await;
+        assert_eq!(r.status, 302, "{}", r.body);
+        assert_eq!(r.headers["location"], "/namespaces");
+        let session = cookie(&r, "ws_session");
+        assert!(cookies(&r).iter().any(|c| c.starts_with("ws_login=;")));
+        let me = with_cookie(&app, "GET", "/api/v1/me", &session, false).await;
+        assert_eq!(me.status, 200);
+        assert_eq!(me.json()["user"]["name"], "Ada");
+        // No session, or a tampered one, is still 401.
+        assert_eq!(get(&app, "/api/v1/me").await.status, 401);
+        let forged = with_cookie(&app, "GET", "/api/v1/me", &format!("{session}x"), false).await;
+        assert_eq!(forged.status, 401);
+    }
+
+    #[tokio::test]
+    async fn cookie_sessions_need_a_csrf_header_on_writes() {
+        let (app, _) = login_app().await;
+        let session = cookie(&sign_in(&app, "/").await, "ws_session");
+        let path = "/api/v1/namespaces/team-a/workspaces/w/hibernate";
+        let r = with_cookie(&app, "POST", path, &session, false).await;
+        assert_eq!(r.status, 403, "{}", r.body);
+        let r = with_cookie(&app, "POST", path, &session, true).await;
+        assert_eq!(r.status, 404, "{}", r.body);
+    }
+
+    #[tokio::test]
+    async fn callback_rejects_a_wrong_state_or_missing_login_cookie() {
+        let (app, _) = login_app().await;
+        let r = get(&app, "/auth/login").await;
+        let login = cookie(&r, "ws_login");
+        let nonce = param(r.headers["location"].to_str().unwrap(), "nonce");
+        let wrong = with_cookie(
+            &app,
+            "GET",
+            &format!("/auth/callback?code={nonce}&state=nope"),
+            &login,
+            false,
+        )
+        .await;
+        assert_eq!(wrong.status, 401);
+        let no_cookie = get(&app, &format!("/auth/callback?code={nonce}&state=x")).await;
+        assert_eq!(no_cookie.status, 401);
+    }
+
+    #[tokio::test]
+    async fn uses_pkce_and_only_redirects_to_local_paths() {
+        let (app, _) = login_app().await;
+        let r = get(&app, "/auth/login").await;
+        // The login cookie is signed, not encrypted: its verifier must hash to the challenge.
+        let body = cookie(&r, "ws_login")["ws_login=".len()..]
+            .split('.')
+            .next()
+            .unwrap()
+            .to_string();
+        let kept: Value = serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(body)
+                .unwrap(),
+        )
+        .unwrap();
+        use sha2::Digest;
+        let challenge = b64(&sha2::Sha256::digest(
+            kept["v"]["verifier"].as_str().unwrap(),
+        ));
+        assert_eq!(
+            param(r.headers["location"].to_str().unwrap(), "code_challenge"),
+            challenge
+        );
+        let r = sign_in(&app, "//evil.example").await;
+        assert_eq!(r.headers["location"], "/");
+    }
+
+    #[tokio::test]
+    async fn logout_clears_the_session_and_ends_the_issuer_session() {
+        let (app, iss) = login_app().await;
+        let r = get(&app, "/auth/logout").await;
+        assert_eq!(r.status, 302);
+        let to = r.headers["location"].to_str().unwrap();
+        assert!(to.starts_with(&format!("{iss}/logout?")), "{to}");
+        assert_eq!(param(to, "post_logout_redirect_uri"), "https://ws.example/");
+        assert!(cookies(&r)
+            .iter()
+            .any(|c| c.starts_with("ws_session=;") && c.contains("Max-Age=0")));
     }
 }

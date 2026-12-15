@@ -12,7 +12,7 @@ Pages: workspace list (search, state filter, create, polling) and workspace deta
 ## Structure
 
 - `main.tsx` mounts the app; `app.tsx` picks the page for the current route.
-- `api-client.ts` — typed `fetch` wrapper for `/api/v1`.
+- `api-client.ts` — typed `fetch` wrapper for `/api/v1`. Sends `X-Requested-With` (CSRF check for cookie sessions) and, on `401`, sends the browser to `/auth/login` (at most once per 30s). The top bar shows the signed-in user from `/api/v1/me` and a sign-out link.
 - `pages/` — route-level pages.
 - `components/` — React components, one per file, kebab-case names.
 - `hooks/` — custom hooks (`use-*.ts`).

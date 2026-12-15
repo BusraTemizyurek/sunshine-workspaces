@@ -43,7 +43,7 @@ docker run -d --name workspaces -p 8080:8080 \
 ```
 
 - The server starts boxes as sibling containers through the mounted Docker socket. **Access to the Docker socket is root-equivalent on the host**: run this only on a machine you trust the service (and its API callers) with.
-- Boxes reach the service at `WORKSPACES_INTERNAL_URL`; they get `host.docker.internal` mapped to the host, so it works with the port published on the host. Set `WORKSPACES_AUTH=oidc` with `WORKSPACES_OIDC_ISSUER` and `WORKSPACES_OIDC_AUDIENCE` to require identity-provider bearer tokens on `/api/v1` (see `crates/server/README.md`), and put TLS in front before exposing it. The web UI has no sign-in yet, so it can't call the API under `oidc`.
+- Boxes reach the service at `WORKSPACES_INTERNAL_URL`; they get `host.docker.internal` mapped to the host, so it works with the port published on the host. Set `WORKSPACES_AUTH=oidc` with `WORKSPACES_OIDC_ISSUER` and `WORKSPACES_OIDC_AUDIENCE` to require identity-provider bearer tokens on `/api/v1` (see `crates/server/README.md`), and put TLS in front before exposing it. Add `WORKSPACES_OIDC_CLIENT_ID` (+ `WORKSPACES_OIDC_CLIENT_SECRET`, `WORKSPACES_PUBLIC_URL`, `WORKSPACES_SESSION_KEY`) for web UI sign-in; Entra setup steps are in the same README.
 - State (SQLite and session logs) lives in the `/data` volume. All settings: [crates/server/README.md](crates/server/README.md).
 
 ### Custom box image

@@ -15,6 +15,7 @@ pub mod github;
 pub mod jsutil;
 pub mod latency;
 pub mod lifecycle;
+pub mod login;
 pub mod messages;
 pub mod metrics;
 pub mod namespace_metrics;

@@ -2,6 +2,7 @@
 //! No business logic lives here.
 
 pub mod config;
+pub mod login;
 pub mod web;
 pub mod zod;
 
@@ -28,6 +29,8 @@ pub struct AppState {
     pub web: Option<web::Web>,
     /// Validates API bearer tokens; `None` is auth mode `none`.
     pub auth: Option<Authenticator>,
+    /// Web UI sign-in; needs `auth`.
+    pub login: Option<login::Login>,
 }
 
 impl AppState {
@@ -37,6 +40,7 @@ impl AppState {
             telemetry: Telemetry::disabled(),
             web: None,
             auth: None,
+            login: None,
         }
     }
 
@@ -393,6 +397,11 @@ const DOCS_HTML: &str = r#"<!doctype html>
 </html>
 "#;
 
+/// The signed-in caller; `null` with auth mode `none`.
+async fn me(c: ReqCtx) -> Response {
+    json(200, &serde_json::json!({ "user": c.0.caller }))
+}
+
 /// The public API routes, one entry per method and path, as `openapi.json` describes them.
 fn public_route_table() -> Vec<(Method, String, MethodRouter<AppState>)> {
     let ns = "/api/v1/namespaces/{ns}";
@@ -420,6 +429,7 @@ fn public_route_table() -> Vec<(Method, String, MethodRouter<AppState>)> {
         (Method::POST, format!("{ws}/messages"), post(send_message)),
         (Method::GET, format!("{ws}/messages"), get(list_messages)),
         (Method::GET, format!("{ws}/session"), get(session)),
+        (Method::GET, "/api/v1/me".into(), get(me)),
     ]
 }
 
@@ -843,6 +853,22 @@ async fn authenticate(State(s): State<AppState>, mut req: Request, next: Next) -
     if !path.starts_with("/api/") || path == "/api/v1/openapi.json" || path == "/api/v1/docs" {
         return next.run(req).await;
     }
+    let session = match (&s.login, bearer(req.headers())) {
+        (Some(l), None) => login::session_caller(l, req.headers()),
+        _ => None,
+    };
+    if let Some(caller) = session {
+        // Cross-site forms can't set custom headers, so this blocks CSRF on cookie sessions.
+        if !is_get(req.method()) && !req.headers().contains_key("x-requested-with") {
+            return problem(
+                403,
+                "Forbidden",
+                Some("Cookie-authenticated requests need an X-Requested-With header"),
+            );
+        }
+        req.extensions_mut().insert(caller);
+        return next.run(req).await;
+    }
     let ctx = ctx_of(req.headers());
     match s
         .traced(
@@ -875,7 +901,7 @@ fn hono_route(axum: &str) -> String {
 /// The public listener: the public API, the internal API when it shares the
 /// listener, and the web UI.
 pub fn build_app(state: AppState, with_internal: bool) -> Router {
-    let mut router = public_routes();
+    let mut router = public_routes().merge(login::login_routes());
     if with_internal {
         router = router.merge(internal_routes());
     }

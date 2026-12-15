@@ -1,5 +1,6 @@
 import type {
   CreateWorkspace,
+  Me,
   Message,
   MessageList,
   Namespace,
@@ -26,16 +27,33 @@ export const isApiError = (e: unknown): e is ApiError =>
 export const errorText = (e: unknown) =>
   isApiError(e) ? (e.detail ? `${e.title}: ${e.detail}` : e.title) : String(e);
 
+const SIGN_IN_AT = "workspaces.signInAt";
+
+/** Sends the browser to sign in, at most once per 30s so a failing sign-in can't loop. */
+const signIn = () => {
+  const last = Number(sessionStorage.getItem(SIGN_IN_AT) ?? 0);
+  if (Date.now() - last < 30_000) {
+    return;
+  }
+  sessionStorage.setItem(SIGN_IN_AT, String(Date.now()));
+  const here = location.pathname + location.search;
+  location.assign(`/auth/login?returnTo=${encodeURIComponent(here)}`);
+};
+
 const request = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
   let res: Response;
   try {
     res = await fetch(`/api/v1${path}`, {
       method,
-      headers: body
-        ? {
-            "content-type": "application/json",
-          }
-        : {},
+      // Required on cookie-authenticated writes (CSRF).
+      headers: {
+        "x-requested-with": "fetch",
+        ...(body
+          ? {
+              "content-type": "application/json",
+            }
+          : {}),
+      },
       ...(body
         ? {
             body: JSON.stringify(body),
@@ -48,6 +66,9 @@ const request = async <T>(method: string, path: string, body?: unknown): Promise
       title: "Network error",
       detail: String(e),
     } satisfies ApiError;
+  }
+  if (res.status === 401) {
+    signIn();
   }
   if (!res.ok) {
     const problem = (await res.json().catch(() => null)) as Partial<Problem> | null;
@@ -68,6 +89,7 @@ const ws = (ns: string, key?: string) =>
   `/namespaces/${encodeURIComponent(ns)}/workspaces${key === undefined ? "" : `/${encodeURIComponent(key)}`}`;
 
 export const api = {
+  me: () => request<Me>("GET", "/me"),
   listNamespaces: () => request<NamespaceList>("GET", "/namespaces?limit=1000"),
   getNamespace: (ns: string) => request<Namespace>("GET", `/namespaces/${encodeURIComponent(ns)}`),
   getNamespaceMetrics: (ns: string, days: number) =>

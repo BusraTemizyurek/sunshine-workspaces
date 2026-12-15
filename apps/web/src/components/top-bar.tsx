@@ -1,4 +1,6 @@
-import { useEffect, useRef } from "react";
+import type { Caller } from "@workspaces/contract";
+import { useEffect, useRef, useState } from "react";
+import { api } from "../api-client.js";
 import { href, onLinkClick } from "../lib/router.js";
 import { shyHeader } from "../lib/shy-header.js";
 import { Link } from "./link.js";
@@ -8,6 +10,13 @@ import { ThemeToggle } from "./theme-toggle.js";
 export const TopBar = ({ ns, section }: { ns: string; section: "workspaces" | "namespaces" }) => {
   const ref = useRef<HTMLElement>(null);
   useEffect(() => (ref.current ? shyHeader(ref.current) : undefined), []);
+  const [user, setUser] = useState<Caller | null>(null);
+  useEffect(() => {
+    api.me().then(
+      (m) => setUser(m.user),
+      () => setUser(null),
+    );
+  }, []);
   return (
     <header className="topbar" ref={ref}>
       <div className="topbar-inner">
@@ -34,6 +43,12 @@ export const TopBar = ({ ns, section }: { ns: string; section: "workspaces" | "n
         <div className="spacer" />
         <NamespacePicker ns={ns} />
         <ThemeToggle />
+        {user && (
+          <span className="topbar-user">
+            <span className="topbar-user-name">{user.name ?? user.sub}</span>
+            <a href="/auth/logout">Sign out</a>
+          </span>
+        )}
       </div>
     </header>
   );
