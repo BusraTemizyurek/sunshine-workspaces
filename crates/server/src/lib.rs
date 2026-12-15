@@ -581,6 +581,32 @@ async fn github_token(
     }
 }
 
+/// The namespace's agent token for a running message; 404 without one.
+async fn agent_token(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path((ns, key, id)): NsKeyId,
+) -> Response {
+    if let Err(r) = authorize(&s, &h, &ns, &key).await {
+        return r;
+    }
+    match s
+        .traced(
+            "core.agentTokens.token",
+            s.core.agent_tokens.token(&ctx_of(&h), &ns, &key, &id),
+        )
+        .await
+    {
+        Ok(t) => {
+            let mut res = json(200, &t);
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
+        Err(e) => core_error(&e),
+    }
+}
+
 async fn complete(
     State(s): State<AppState>,
     h: HeaderMap,
@@ -776,6 +802,10 @@ pub fn internal_routes() -> Router<AppState> {
         .route(
             &format!("{ws}/messages/{{id}}/github-token"),
             get(github_token),
+        )
+        .route(
+            &format!("{ws}/messages/{{id}}/agent-token"),
+            get(agent_token),
         )
         .route(&format!("{ws}/messages/{{id}}/result"), post(complete))
         .route(&format!("{ws}/token"), post(rotate_token))

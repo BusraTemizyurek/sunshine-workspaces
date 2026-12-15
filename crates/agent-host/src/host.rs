@@ -101,6 +101,9 @@ pub struct HostOptions {
     /// Claude Code's config dir (`CLAUDE_CONFIG_DIR`). Defaults to `.claude` in the
     /// agent user's home, or in `work_dir` when the agent runs as this process's user.
     pub claude_config: Option<PathBuf>,
+    /// The box's own Claude token (`CLAUDE_CODE_OAUTH_TOKEN` at startup), used when
+    /// the namespace has none. Never in `base_env`.
+    pub claude_token: Option<String>,
     /// Where the session marker lives (COPILOT_HOME).
     pub copilot_home: PathBuf,
     pub work_dir: PathBuf,
@@ -143,6 +146,7 @@ impl HostOptions {
             agent_user: None,
             passwd_file: PathBuf::from("/etc/passwd"),
             claude_config: None,
+            claude_token: None,
             copilot_home,
             work_dir,
             state_dir: None,
@@ -154,9 +158,9 @@ impl HostOptions {
             token_retry: TOKEN_RETRY,
             init_timeout: INIT_TIMEOUT,
             init_credentials_dir: std::env::temp_dir().join("workspaces-init-credentials"),
-            // The agent never sees the box token.
+            // The agent never sees the box token or a Claude token.
             base_env: std::env::vars()
-                .filter(|(k, _)| k != "WORKSPACES_TOKEN")
+                .filter(|(k, _)| k != "WORKSPACES_TOKEN" && k != CLAUDE_TOKEN_ENV)
                 .collect(),
             log: Arc::new(|line| println!("{line}")),
             stop: Stop::default(),
@@ -280,6 +284,27 @@ impl Drain {
     }
 }
 
+/// The env var Claude Code reads its token from, which the agent never gets.
+pub const CLAUDE_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+/// Claude Code reads its token from this descriptor instead.
+const TOKEN_FD: i32 = 3;
+/// Larger tokens would not fit in the pipe before the child reads it.
+const MAX_SECRET: usize = 16 * 1024;
+
+/// A pipe holding `secret`, read end first. The child reads it once; reopening the
+/// descriptor through `/proc` later finds it empty, and nothing is on disk.
+fn secret_pipe(secret: &str) -> std::io::Result<std::io::PipeReader> {
+    use std::io::Write;
+    if secret.len() > MAX_SECRET {
+        return Err(std::io::Error::other("token too large"));
+    }
+    let (reader, mut writer) = std::io::pipe()?;
+    writer.write_all(secret.as_bytes())?;
+    Ok(reader)
+}
+
+/// Runs `file`. With `secret`, the child gets it on descriptor 3 (`TOKEN_FD`)
+/// through a pipe, and `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3`.
 async fn run(
     file: &str,
     args: &[String],
@@ -287,6 +312,7 @@ async fn run(
     base: &[(String, String)],
     env: &EnvChanges,
     user: Option<&RunAs>,
+    secret: Option<&str>,
 ) -> Outcome {
     let mut cmd = Command::new(file);
     cmd.args(args)
@@ -314,7 +340,42 @@ async fn run(
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let output = match cmd.spawn() {
+    let pipe = match secret.map(secret_pipe).transpose() {
+        Ok(p) => p,
+        Err(e) => {
+            return Outcome {
+                exit_code: 1,
+                stdout: String::new(),
+                stderr: format!("could not pass the token: {e}"),
+            }
+        }
+    };
+    if let Some(reader) = &pipe {
+        use std::os::fd::AsRawFd;
+        let fd = reader.as_raw_fd();
+        cmd.env_remove(CLAUDE_TOKEN_ENV).env(
+            "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+            TOKEN_FD.to_string(),
+        );
+        // SAFETY: dup2 and fcntl are async-signal-safe; the closure allocates nothing.
+        unsafe {
+            cmd.pre_exec(move || {
+                if fd == TOKEN_FD {
+                    // Already in place: only let it survive exec.
+                    if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                } else if libc::dup2(fd, TOKEN_FD) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let spawned = cmd.spawn();
+    // The child has its own copy; ours goes now.
+    drop(pipe);
+    let output = match spawned {
         Ok(mut child) => {
             // Background processes the turn started (dev servers, watchers) outlive it
             // and may keep its pipes open, so the turn ends when the agent exits, not at EOF.
@@ -641,7 +702,8 @@ impl AgentHost {
     }
 
     /// Runs the agent for one prompt. The agent resumes the same session across turns.
-    async fn run_agent(&self, text: &str, mut env: EnvChanges) -> Outcome {
+    /// Runs one turn. `token` is the agent's credential for this turn (Claude only).
+    async fn run_agent(&self, text: &str, mut env: EnvChanges, token: Option<&str>) -> Outcome {
         let o = &self.0.opts;
         let user = match &self.0.run_as {
             Ok(u) => u.as_ref(),
@@ -672,10 +734,10 @@ impl AgentHost {
                 Some(o.copilot_home.to_string_lossy().into_owned()),
             ));
             let args = ["-c", cmd, "agent", text].map(String::from);
-            return run("sh", &args, &o.work_dir, &o.base_env, &env, user).await;
+            return run("sh", &args, &o.work_dir, &o.base_env, &env, user, None).await;
         }
         if o.agent == Agent::Claude {
-            return self.run_claude(text, env, user).await;
+            return self.run_claude(text, env, user, token).await;
         }
         let started = self.0.marker.exists();
         let mut args: Vec<String> = [
@@ -694,7 +756,7 @@ impl AgentHost {
         } else {
             args.extend(["--session-id".into(), self.0.session_id.clone()]);
         }
-        let outcome = run("copilot", &args, &o.work_dir, &o.base_env, &env, user).await;
+        let outcome = run("copilot", &args, &o.work_dir, &o.base_env, &env, user, None).await;
         if !started && outcome.exit_code == 0 {
             let _ = std::fs::create_dir_all(&o.copilot_home);
             let _ = std::fs::write(&self.0.marker, &self.0.session_id);
@@ -704,7 +766,13 @@ impl AgentHost {
 
     /// Claude Code in print mode. It refuses `--dangerously-skip-permissions` as
     /// root, so it relies on the agent running as [`AGENT_USER`].
-    async fn run_claude(&self, text: &str, mut env: EnvChanges, user: Option<&RunAs>) -> Outcome {
+    async fn run_claude(
+        &self,
+        text: &str,
+        mut env: EnvChanges,
+        user: Option<&RunAs>,
+        token: Option<&str>,
+    ) -> Outcome {
         let o = &self.0.opts;
         // A session the CLI already saved can only be resumed, even if its first turn failed.
         let started = self.0.marker.exists() || self.events_file().is_some();
@@ -720,7 +788,7 @@ impl AgentHost {
             "CLAUDE_CONFIG_DIR".into(),
             Some(self.0.claude_config.to_string_lossy().into_owned()),
         ));
-        let outcome = run("claude", &args, &o.work_dir, &o.base_env, &env, user).await;
+        let outcome = run("claude", &args, &o.work_dir, &o.base_env, &env, user, token).await;
         if !started && outcome.exit_code == 0 {
             let _ = std::fs::create_dir_all(&self.0.claude_config);
             let _ = std::fs::write(&self.0.marker, &self.0.session_id);
@@ -767,18 +835,37 @@ impl AgentHost {
 
     /// A GitHub App token from `path` (a message's or init's), or `None` when the namespace has no app (404).
     async fn github_token(&self, path: &str) -> Res<Option<String>> {
+        self.fetch_token(path, "github-token").await
+    }
+
+    /// The `token` field `path` returns, or `None` on 404.
+    async fn fetch_token(&self, path: &str, what: &str) -> Res<Option<String>> {
         let res = self.send(reqwest::Method::GET, path, None).await?;
         if res.status() == 404 {
             return Ok(None);
         }
         if !res.status().is_success() {
-            return Err(failure("github-token", res).await);
+            return Err(failure(what, res).await);
         }
         let body: Value = res.json().await.map_err(|e| e.to_string())?;
         match body.get("token").and_then(Value::as_str) {
             Some(t) if !t.is_empty() => Ok(Some(t.to_owned())),
-            _ => Err("github-token: no token in response".into()),
+            _ => Err(format!("{what}: no token in response")),
         }
+    }
+
+    /// The Claude token for message `id`: the namespace's (`GET …/agent-token`),
+    /// else the box's own. `None` for Copilot and `WORKSPACES_AGENT_CMD`.
+    async fn agent_token(&self, id: &str) -> Res<Option<String>> {
+        let o = &self.0.opts;
+        if o.agent != Agent::Claude || o.agent_cmd.is_some() {
+            return Ok(None);
+        }
+        let path = format!("/messages/{}/agent-token", encode(id));
+        Ok(self
+            .fetch_token(&path, "agent-token")
+            .await?
+            .or_else(|| o.claude_token.clone()))
     }
 
     /// Refreshes the token file until `stop`, backing off on failure.
@@ -1029,7 +1116,14 @@ impl AgentHost {
         let refresh = Stop::default();
         let token_path = format!("/messages/{}/github-token", encode(&id));
         let outcome = match self.credentials(&token_path, &credentials, &refresh).await {
-            Ok(env) => self.run_agent(&text, env).await,
+            Ok(env) => match self.agent_token(&id).await {
+                Ok(token) => self.run_agent(&text, env, token.as_deref()).await,
+                Err(e) => Outcome {
+                    exit_code: 1,
+                    stdout: String::new(),
+                    stderr: e,
+                },
+            },
             Err(e) => Outcome {
                 exit_code: 1,
                 stdout: String::new(),

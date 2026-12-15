@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use tokio::signal::unix::{signal, SignalKind};
-use ws_agent_host::host::{Agent, AgentHost, HostOptions, Stop, AGENT_USER};
+use ws_agent_host::host::{Agent, AgentHost, HostOptions, Stop, AGENT_USER, CLAUDE_TOKEN_ENV};
 
 #[cfg(target_env = "musl")]
 #[global_allocator]
@@ -34,8 +34,15 @@ async fn main() {
     // SAFETY: plain syscall on the current process.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
     let token = required("WORKSPACES_TOKEN");
+    // The box's Claude token goes to Claude on a pipe, never in an agent's env.
+    let claude_token = std::env::var(CLAUDE_TOKEN_ENV)
+        .ok()
+        .filter(|v| !v.is_empty());
     // SAFETY: runtime workers are idle at this point and nothing else reads the env.
-    unsafe { std::env::remove_var("WORKSPACES_TOKEN") };
+    unsafe {
+        std::env::remove_var("WORKSPACES_TOKEN");
+        std::env::remove_var(CLAUDE_TOKEN_ENV);
+    }
     let workspace = required("WORKSPACES_WORKSPACE");
     let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
     let copilot_home = std::env::var("COPILOT_HOME")
@@ -61,6 +68,7 @@ async fn main() {
     if unsafe { libc::geteuid() } == 0 {
         opts.agent_user = Some(AGENT_USER.into());
     }
+    opts.claude_token = claude_token;
     opts.claude_config = std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
         .filter(|v| !v.is_empty())

@@ -9,6 +9,7 @@ use rand::RngCore;
 use ws_box::{fake_runtime, BoxRuntime, BoxSettings};
 use ws_store::StoreError;
 
+pub mod agent_token;
 pub mod aggregates;
 pub mod auth;
 pub mod github;
@@ -29,6 +30,7 @@ pub mod types;
 pub mod usage;
 pub mod workspaces;
 
+pub use agent_token::Secret;
 pub use github::{Fetch, FetchRequest, FetchResponse, GithubAppDef, Installation};
 pub use namespaces::{AgentKind, NamespaceDef};
 pub use reaper::{start_expiry_loop, start_reaper_loop, Loop};
@@ -188,6 +190,7 @@ pub struct Core {
     pub workspaces: workspaces::Workspaces,
     pub messages: messages::Messages,
     pub github: github::Github,
+    pub agent_tokens: agent_token::AgentTokens,
     pub metrics: metrics::Metrics,
     pub lifecycle: lifecycle::Lifecycle,
     pub reaper: reaper::Reaper,
@@ -236,6 +239,12 @@ pub fn create_core(deps: CoreDeps) -> Core {
         deps.now.clone(),
         "https://api.github.com".into(),
     );
+    let agent_tokens = agent_token::AgentTokens::new(
+        deps.store.clone(),
+        defs.values()
+            .filter_map(|n| n.agent_token.clone().map(|t| (n.name.clone(), t)))
+            .collect(),
+    );
     let observer: Arc<dyn Observer> = Arc::new(Releasing {
         github: github.clone(),
         outer: deps.observer,
@@ -281,6 +290,7 @@ pub fn create_core(deps: CoreDeps) -> Core {
         reaper: reaper::Reaper::new(messages.clone(), lifecycle.clone(), defs.clone()),
         messages,
         github,
+        agent_tokens,
         metrics: metrics::Metrics::new(deps.store.clone(), deps.now, defs),
         lifecycle,
         store: deps.store,

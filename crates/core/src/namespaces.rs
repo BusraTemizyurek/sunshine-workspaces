@@ -1,5 +1,6 @@
 use ws_box::BoxSettings;
 
+use crate::agent_token::Secret;
 use crate::github::GithubAppDef;
 use crate::store::Store;
 use crate::types::{Labels, Namespace, NamespaceBox, NamespaceList};
@@ -24,6 +25,9 @@ pub struct NamespaceDef {
     pub init: Option<String>,
     /// The agent CLI the namespace's boxes run.
     pub agent: AgentKind,
+    /// The agent's token (Claude Code's), handed to a box per running message;
+    /// without it boxes use the server's CLAUDE_CODE_OAUTH_TOKEN.
+    pub agent_token: Option<Secret>,
 }
 
 /// The agent CLI a box runs for each message.
@@ -63,6 +67,7 @@ impl NamespaceDef {
             github_app: None,
             init: None,
             agent: AgentKind::default(),
+            agent_token: None,
         }
     }
 }

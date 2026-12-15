@@ -29,6 +29,7 @@ struct Service {
     calls: Mutex<Vec<Call>>,
     script: Mutex<VecDeque<Reply>>,
     github_tokens: Mutex<VecDeque<String>>,
+    agent_token: Option<fn() -> Response>,
 }
 
 impl Service {
@@ -49,11 +50,16 @@ impl Service {
 }
 
 /// A fake Workspaces Service: replies from `script` in order, then 204.
-async fn fake_service(script: Vec<Reply>, github_tokens: &[&str]) -> (Arc<Service>, String) {
+async fn fake_service(
+    script: Vec<Reply>,
+    github_tokens: &[&str],
+    agent_token: Option<fn() -> Response>,
+) -> (Arc<Service>, String) {
     let svc = Arc::new(Service {
         calls: Mutex::new(vec![]),
         script: Mutex::new(script.into()),
         github_tokens: Mutex::new(github_tokens.iter().map(|s| s.to_string()).collect()),
+        agent_token,
     });
     let state = svc.clone();
     let app = axum::Router::new().fallback(
@@ -73,6 +79,13 @@ async fn fake_service(script: Vec<Reply>, github_tokens: &[&str]) -> (Arc<Servic
                         Some(token) => {
                             ok(json!({"token": token, "expiresAt": "2026-01-01T01:00:00Z"}))()
                         }
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    };
+                }
+                // So is the agent token: 404 unless the test gives one.
+                if url.ends_with("/agent-token") {
+                    return match svc.agent_token {
+                        Some(reply) => reply(),
                         None => StatusCode::NOT_FOUND.into_response(),
                     };
                 }
@@ -134,10 +147,14 @@ struct Extra {
     agent: Agent,
     agent_user: Option<&'static str>,
     passwd_file: Option<PathBuf>,
+    /// The reply to `GET …/agent-token`; 404 without one.
+    agent_token: Option<fn() -> Response>,
+    /// The box's own Claude token.
+    claude_token: Option<&'static str>,
 }
 
 async fn setup(name: &str, script: Vec<Reply>, agent_cmd: Option<&str>, extra: Extra) -> Setup {
-    let (svc, url) = fake_service(script, &extra.github_tokens).await;
+    let (svc, url) = fake_service(script, &extra.github_tokens, extra.agent_token).await;
     let home = scratch(name);
     let mut opts = HostOptions::new(
         url,
@@ -157,6 +174,7 @@ async fn setup(name: &str, script: Vec<Reply>, agent_cmd: Option<&str>, extra: E
         .unwrap_or_else(|| home.with_file_name(format!("{name}-init-credentials")));
     opts.agent = extra.agent;
     opts.agent_user = extra.agent_user.map(str::to_owned);
+    opts.claude_token = extra.claude_token.map(str::to_owned);
     if let Some(p) = extra.passwd_file {
         opts.passwd_file = p;
     }
@@ -923,4 +941,95 @@ echo ok"#,
             r#"{"type":"cost-state","totalCostUSD":0.02}"#
         ])
     );
+}
+
+/// A fake `claude` that answers with what it got: whether its env holds the
+/// token, the descriptor it was told to read, and what that descriptor holds.
+fn token_probe(name: &str) -> PathBuf {
+    fake_cli(
+        name,
+        "claude",
+        r#"fd="${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR:-none}"
+got=""
+[ "$fd" = 3 ] && got="$(cat <&3)"
+echo "env=$(env | grep -c '^CLAUDE_CODE_OAUTH_TOKEN=') fd=$fd token=$got""#,
+    )
+}
+
+async fn claude_turn(name: &str, extra: Extra) -> Value {
+    let s = setup(
+        name,
+        vec![message("m1", "one"), ok(json!({}))],
+        None,
+        Extra {
+            path: Some(token_probe(&format!("{name}-bin"))),
+            agent: Agent::Claude,
+            ..extra
+        },
+    )
+    .await;
+    s.host.step().await;
+    s.svc.body(s.svc.calls().len() - 1)
+}
+
+#[tokio::test]
+async fn passes_the_namespace_claude_token_on_a_pipe_not_in_the_env() {
+    let body = claude_turn(
+        "claude-ns-token",
+        Extra {
+            agent_token: Some(|| ok(json!({"token": "ns-token"}))()),
+            claude_token: Some("box-token"),
+            // Even if the env somehow has one, the agent doesn't get it.
+            env: vec![("CLAUDE_CODE_OAUTH_TOKEN", "leaked")],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(body, json!({"answer": "env=0 fd=3 token=ns-token\n"}));
+}
+
+#[tokio::test]
+async fn falls_back_to_the_box_claude_token_without_a_namespace_one() {
+    let body = claude_turn(
+        "claude-box-token",
+        Extra {
+            claude_token: Some("box-token"),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(body, json!({"answer": "env=0 fd=3 token=box-token\n"}));
+}
+
+#[tokio::test]
+async fn runs_claude_without_a_token_descriptor_when_there_is_no_token() {
+    let body = claude_turn("claude-no-token", Extra::default()).await;
+    assert_eq!(body, json!({"answer": "env=0 fd=none token=\n"}));
+}
+
+#[tokio::test]
+async fn fails_the_turn_when_the_agent_token_cannot_be_fetched() {
+    let body = claude_turn(
+        "claude-token-error",
+        Extra {
+            agent_token: Some(|| StatusCode::CONFLICT.into_response()),
+            claude_token: Some("box-token"),
+            ..Default::default()
+        },
+    )
+    .await;
+    let error = body["error"].as_str().unwrap();
+    assert!(error.starts_with("exit 1: agent-token"), "{error}");
+}
+
+#[test]
+fn keeps_the_claude_token_out_of_the_inherited_env() {
+    let opts = HostOptions::new(
+        "http://x".into(),
+        "tok".into(),
+        "ns/k".into(),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/tmp"),
+    );
+    assert!(opts.base_env.iter().all(|(k, _)| k != CLAUDE_TOKEN_ENV));
 }

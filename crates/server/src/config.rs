@@ -1,11 +1,11 @@
-//! The config file: namespaces with their box settings, TTLs and GitHub Apps.
+//! The config file: namespaces with their box settings, TTLs, GitHub Apps and agents.
 
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 use ws_box::BoxSettings;
 use ws_box_aca::AcaBoxSettings;
 use ws_box_docker::DockerBoxSettings;
-use ws_core::{AgentKind, GithubAppDef, Installation, NamespaceDef};
+use ws_core::{AgentKind, GithubAppDef, Installation, NamespaceDef, Secret};
 
 /// Where a secret lives; config never holds the secret itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,16 +266,7 @@ fn github_app(issues: &mut Issues, v: Option<&Value>, path: &[String]) -> Option
         &["appId", "privateKey", "installation", "permissions"],
     )?;
     let app_id = positive_int(issues, map.get("appId"), &at(path, "appId"));
-    let key_path = at(path, "privateKey");
-    let private_key =
-        one_of(issues, map.get("privateKey"), &key_path, &["env", "file"]).and_then(|(k, val)| {
-            let s = non_empty(issues, Some(val), &at(&key_path, k))?;
-            Some(if k == "env" {
-                SecretRef::Env(s)
-            } else {
-                SecretRef::File(s)
-            })
-        });
+    let private_key = secret_ref(issues, map.get("privateKey"), &at(path, "privateKey"));
     let inst_path = at(path, "installation");
     let installation = one_of(
         issues,
@@ -305,25 +296,54 @@ fn github_app(issues: &mut Issues, v: Option<&Value>, path: &[String]) -> Option
 }
 
 /// `{"type": "copilot" | "claude"}`.
-fn agent(issues: &mut Issues, v: &Value, path: &[String]) -> Option<AgentKind> {
-    let map = strict(issues, Some(v), path, &["type"])?;
-    match map.get("type") {
-        None => Some(AgentKind::default()),
-        Some(Value::String(s)) if s == "copilot" => Some(AgentKind::Copilot),
-        Some(Value::String(s)) if s == "claude" => Some(AgentKind::Claude),
+/// `{"env": NAME}` or `{"file": PATH}`.
+fn secret_ref(issues: &mut Issues, v: Option<&Value>, path: &[String]) -> Option<SecretRef> {
+    one_of(issues, v, path, &["env", "file"]).and_then(|(k, val)| {
+        let s = non_empty(issues, Some(val), &at(path, k))?;
+        Some(if k == "env" {
+            SecretRef::Env(s)
+        } else {
+            SecretRef::File(s)
+        })
+    })
+}
+
+struct AgentConfig {
+    kind: AgentKind,
+    /// Claude only: where its token lives.
+    token: Option<SecretRef>,
+}
+
+fn agent(issues: &mut Issues, v: &Value, path: &[String]) -> Option<AgentConfig> {
+    let map = strict(issues, Some(v), path, &["type", "token"])?;
+    let kind = match map.get("type") {
+        None => AgentKind::default(),
+        Some(Value::String(s)) if s == "copilot" => AgentKind::Copilot,
+        Some(Value::String(s)) if s == "claude" => AgentKind::Claude,
         Some(_) => {
             issues.add(
                 &at(path, "type"),
                 r#"Invalid option: expected one of "copilot"|"claude""#,
             );
-            None
+            return None;
         }
-    }
+    };
+    let token = match map.get("token") {
+        None => None,
+        // Copilot authenticates through `copilot.githubApp` or COPILOT_GITHUB_TOKEN.
+        Some(_) if kind != AgentKind::Claude => {
+            issues.add(&at(path, "token"), "Only a claude agent takes a token");
+            return None;
+        }
+        Some(t) => Some(secret_ref(issues, Some(t), &at(path, "token"))?),
+    };
+    Some(AgentConfig { kind, token })
 }
 
 struct Parsed {
     def: NamespaceDef,
     app: Option<AppConfig>,
+    agent_token: Option<SecretRef>,
 }
 
 fn namespace(issues: &mut Issues, name: &str, v: &Value, path: &[String]) -> Option<Parsed> {
@@ -371,23 +391,31 @@ fn namespace(issues: &mut Issues, name: &str, v: &Value, path: &[String]) -> Opt
         }
     };
     let agent = match map.get("agent") {
-        None => Some(AgentKind::default()),
+        None => Some(AgentConfig {
+            kind: AgentKind::default(),
+            token: None,
+        }),
         Some(a) => agent(issues, a, &at(path, "agent")),
     };
     if issues.0.len() != before {
         return None;
     }
+    let agent = agent?;
     let mut def = NamespaceDef::new(name, box_settings?);
-    def.agent = agent?;
+    def.agent = agent.kind;
     def.labels = labels?;
     def.default_ttl = default_ttl?;
     def.idle_timeout = idle_timeout?;
     def.init = init?;
-    Some(Parsed { def, app })
+    Some(Parsed {
+        def,
+        app,
+        agent_token: agent.token,
+    })
 }
 
 /// Validates a parsed config file. `read_secret` resolves secret references
-/// (e.g. a GitHub App private key).
+/// (a GitHub App private key, an agent token).
 pub fn parse_config(raw: &Value, read_secret: ReadSecret<'_>) -> Result<Vec<NamespaceDef>, String> {
     let mut issues = Issues::default();
     let mut parsed = Vec::new();
@@ -418,23 +446,40 @@ pub fn parse_config(raw: &Value, read_secret: ReadSecret<'_>) -> Result<Vec<Name
     }
     parsed
         .into_iter()
-        .map(|Parsed { mut def, app }| {
-            if let Some(app) = app {
-                let private_key = read_secret(&app.private_key).map_err(|e| {
-                    format!(
-                        "Namespace '{}': could not read copilot.githubApp.privateKey: {e}",
-                        def.name
-                    )
-                })?;
-                def.github_app = Some(GithubAppDef {
-                    app_id: app.app_id,
-                    private_key,
-                    installation: app.installation,
-                    permissions: app.permissions,
-                });
-            }
-            Ok(def)
-        })
+        .map(
+            |Parsed {
+                 mut def,
+                 app,
+                 agent_token,
+             }| {
+                if let Some(r) = agent_token {
+                    let token = read_secret(&r).map_err(|e| {
+                        format!("Namespace '{}': could not read agent.token: {e}", def.name)
+                    })?;
+                    // Files usually end with a newline; a token never has whitespace.
+                    let token = token.trim();
+                    if token.is_empty() {
+                        return Err(format!("Namespace '{}': agent.token is empty", def.name));
+                    }
+                    def.agent_token = Some(Secret(token.into()));
+                }
+                if let Some(app) = app {
+                    let private_key = read_secret(&app.private_key).map_err(|e| {
+                        format!(
+                            "Namespace '{}': could not read copilot.githubApp.privateKey: {e}",
+                            def.name
+                        )
+                    })?;
+                    def.github_app = Some(GithubAppDef {
+                        app_id: app.app_id,
+                        private_key,
+                        installation: app.installation,
+                        permissions: app.permissions,
+                    });
+                }
+                Ok(def)
+            },
+        )
         .collect()
 }
 
@@ -456,6 +501,44 @@ mod tests {
         .unwrap();
         assert_eq!(defs[0].agent, AgentKind::Claude);
         assert_eq!(defs[1].agent, AgentKind::Copilot);
+    }
+
+    #[test]
+    fn resolves_a_claude_token_and_trims_it() {
+        let defs = parse_config(
+            &json!({"namespaces": {
+                "a": {"box": {"type": "fake"}, "agent": {"type": "claude", "token": {"file": "/t"}}},
+                "b": {"box": {"type": "fake"}, "agent": {"type": "claude"}},
+            }}),
+            &|r| {
+                assert_eq!(r, &SecretRef::File("/t".into()));
+                Ok("sk-ant-x\n".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(defs[0].agent_token, Some(Secret("sk-ant-x".into())));
+        assert_eq!(defs[1].agent_token, None);
+        assert_eq!(
+            format!("{:?}", defs[0].agent_token),
+            "Some(Secret(<redacted>))"
+        );
+    }
+
+    #[test]
+    fn rejects_a_token_for_copilot_or_a_bad_reference() {
+        let e = parse(json!({"namespaces": {
+            "a": {"box": {"type": "fake"}, "agent": {"type": "copilot", "token": {"env": "X"}}},
+            "b": {"box": {"type": "fake"}, "agent": {"type": "claude", "token": {"vault": "X"}}},
+        }}))
+        .unwrap_err();
+        assert!(e.contains("Only a claude agent takes a token"), "{e}");
+        assert!(e.contains("namespaces.b.agent.token"), "{e}");
+    }
+
+    #[test]
+    fn reports_an_agent_token_that_cannot_be_read() {
+        let e = parse(json!({"namespaces": {"a": {"box": {"type": "fake"}, "agent": {"type": "claude", "token": {"env": "X"}}}}})).unwrap_err();
+        assert!(e.contains("could not read agent.token"), "{e}");
     }
 
     #[test]
