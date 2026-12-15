@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use tokio::signal::unix::{signal, SignalKind};
-use ws_agent_host::host::{AgentHost, HostOptions, Stop};
+use ws_agent_host::host::{Agent, AgentHost, HostOptions, Stop, AGENT_USER};
 
 #[cfg(target_env = "musl")]
 #[global_allocator]
@@ -51,6 +51,20 @@ async fn main() {
     opts.agent_cmd = std::env::var("WORKSPACES_AGENT_CMD")
         .ok()
         .filter(|v| !v.is_empty());
+    let agent = std::env::var("WORKSPACES_AGENT").unwrap_or_default();
+    opts.agent = Agent::parse(&agent).unwrap_or_else(|| {
+        eprintln!("agent-host: unknown WORKSPACES_AGENT '{agent}'");
+        std::process::exit(1);
+    });
+    // The agent never runs as root: a root host hands every turn to the agent user.
+    // SAFETY: plain syscall.
+    if unsafe { libc::geteuid() } == 0 {
+        opts.agent_user = Some(AGENT_USER.into());
+    }
+    opts.claude_config = std::env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
     let stop = Stop::default();
     opts.stop = stop.clone();
     for kind in [SignalKind::terminate(), SignalKind::interrupt()] {

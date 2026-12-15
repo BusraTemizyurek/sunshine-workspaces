@@ -40,14 +40,67 @@ impl Stop {
     }
 }
 
+/// The agent CLI run for each message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Agent {
+    #[default]
+    Copilot,
+    Claude,
+}
+
+impl Agent {
+    /// `WORKSPACES_AGENT`: `copilot` (also when unset or empty) or `claude`.
+    pub fn parse(s: &str) -> Option<Agent> {
+        match s {
+            "" | "copilot" => Some(Agent::Copilot),
+            "claude" => Some(Agent::Claude),
+            _ => None,
+        }
+    }
+}
+
+/// A box user the agent runs as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunAs {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: PathBuf,
+}
+
+/// Finds `name` in the contents of an `/etc/passwd` file.
+pub fn lookup_user(passwd: &str, name: &str) -> Option<RunAs> {
+    passwd.lines().find_map(|line| {
+        let f: Vec<&str> = line.split(':').collect();
+        if f.len() < 7 || f[0] != name {
+            return None;
+        }
+        Some(RunAs {
+            name: name.into(),
+            uid: f[2].parse().ok()?,
+            gid: f[3].parse().ok()?,
+            home: PathBuf::from(f[5]),
+        })
+    })
+}
+
 pub struct HostOptions {
     /// Base URL of the Workspaces Service as reachable from the box.
     pub url: String,
     pub token: String,
     /// `<namespace>/<key>`.
     pub workspace: String,
-    /// Shell snippet run instead of Copilot CLI; the prompt is `$1`.
+    /// Shell snippet run instead of the agent CLI; the prompt is `$1`.
     pub agent_cmd: Option<String>,
+    pub agent: Agent,
+    /// The box user the agent runs as; `None` runs it as this process's user.
+    /// The binary sets [`AGENT_USER`] when it runs as root.
+    pub agent_user: Option<String>,
+    /// Where `agent_user` is looked up.
+    pub passwd_file: PathBuf,
+    /// Claude Code's config dir (`CLAUDE_CONFIG_DIR`). Defaults to `.claude` in the
+    /// agent user's home, or in `work_dir` when the agent runs as this process's user.
+    pub claude_config: Option<PathBuf>,
     /// Where the session marker lives (COPILOT_HOME).
     pub copilot_home: PathBuf,
     pub work_dir: PathBuf,
@@ -86,6 +139,10 @@ impl HostOptions {
             token,
             workspace,
             agent_cmd: None,
+            agent: Agent::default(),
+            agent_user: None,
+            passwd_file: PathBuf::from("/etc/passwd"),
+            claude_config: None,
             copilot_home,
             work_dir,
             state_dir: None,
@@ -129,6 +186,10 @@ const REQUEST_SLACK: Duration = Duration::from_secs(30);
 const KEEPALIVE: Duration = Duration::from_secs(15);
 /// Short, so pooled connections don't outlive a hibernate.
 const POOL_IDLE: Duration = Duration::from_secs(10);
+
+/// The non-root box user the agent runs as when the host runs as root (every box).
+/// Images must have it; see `images/default`.
+pub const AGENT_USER: &str = "agent";
 
 pub const RESTARTED_ERROR: &str = "lost: the agent host restarted during the turn";
 pub const INIT_RESTARTED_ERROR: &str = "lost: the agent host restarted during init";
@@ -225,12 +286,25 @@ async fn run(
     cwd: &Path,
     base: &[(String, String)],
     env: &EnvChanges,
+    user: Option<&RunAs>,
 ) -> Outcome {
     let mut cmd = Command::new(file);
     cmd.args(args)
         .current_dir(cwd)
         .env_clear()
         .envs(base.iter().cloned());
+    if let Some(u) = user {
+        // std drops root's supplementary groups when it switches uid.
+        cmd.uid(u.uid).gid(u.gid);
+        let home = u.home.to_string_lossy();
+        for (k, v) in [
+            ("HOME", home.as_ref()),
+            ("USER", &u.name),
+            ("LOGNAME", &u.name),
+        ] {
+            cmd.env(k, v);
+        }
+    }
     for (k, v) in env {
         match v {
             Some(v) => cmd.env(k, v),
@@ -271,6 +345,27 @@ async fn run(
     }
 }
 
+/// Gives `path` and everything under it to `u`, without following symlinks
+/// and skipping `skip` (and what's under it).
+fn chown_tree(path: &Path, u: &RunAs, skip: &[&Path]) -> std::io::Result<()> {
+    if skip.contains(&path) {
+        return Ok(());
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    std::os::unix::fs::lchown(path, Some(u.uid), Some(u.gid))?;
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            chown_tree(&entry?.path(), u, skip)?;
+        }
+    }
+    Ok(())
+}
+
+fn owned_by(path: &Path, u: &RunAs) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).is_ok_and(|m| m.uid() == u.uid)
+}
+
 type Res<T> = Result<T, String>;
 
 async fn failure(what: &str, res: reqwest::Response) -> String {
@@ -288,7 +383,11 @@ struct Inner {
     held: Mutex<bool>,
     base: String,
     session_id: String,
+    /// The user the agent runs as, or why it can't run.
+    run_as: Result<Option<RunAs>, String>,
+    claude_config: PathBuf,
     marker: PathBuf,
+    /// Copilot's session log; Claude's is found under `claude_config` (see [`AgentHost::events_file`]).
     events_file: PathBuf,
     state_dir: PathBuf,
     offset_file: PathBuf,
@@ -330,13 +429,34 @@ impl AgentHost {
             .credentials_dir
             .clone()
             .unwrap_or_else(|| opts.copilot_home.join("workspaces-credentials"));
+        let run_as = match &opts.agent_user {
+            None => Ok(None),
+            Some(name) => std::fs::read_to_string(&opts.passwd_file)
+                .ok()
+                .and_then(|p| lookup_user(&p, name))
+                .map(Some)
+                .ok_or_else(|| format!("agent user '{name}' does not exist in the box")),
+        };
+        let claude_config = opts.claude_config.clone().unwrap_or_else(|| {
+            match &run_as {
+                Ok(Some(u)) => u.home.clone(),
+                _ => opts.work_dir.clone(),
+            }
+            .join(".claude")
+        });
+        let marker = match opts.agent {
+            Agent::Copilot => opts.copilot_home.join("workspaces-session-started"),
+            Agent::Claude => claude_config.join("workspaces-session-started"),
+        };
         AgentHost(Arc::new(Inner {
             http,
             token: Mutex::new(opts.token.clone()),
             credentials_root,
             held: Mutex::new(false),
             base,
-            marker: opts.copilot_home.join("workspaces-session-started"),
+            run_as,
+            claude_config,
+            marker,
             events_file: opts
                 .copilot_home
                 .join("session-state")
@@ -462,9 +582,70 @@ impl AgentHost {
         Ok(())
     }
 
-    /// Runs the agent for one prompt. Copilot CLI resumes the same session across turns.
+    /// The agent's session log, if it has one yet. Claude Code keeps it at
+    /// `<config>/projects/<encoded cwd>/<session id>.jsonl`.
+    fn events_file(&self) -> Option<PathBuf> {
+        match self.0.opts.agent {
+            Agent::Copilot => Some(self.0.events_file.clone()),
+            Agent::Claude => {
+                let name = format!("{}.jsonl", self.0.session_id);
+                std::fs::read_dir(self.0.claude_config.join("projects"))
+                    .ok()?
+                    .filter_map(Result::ok)
+                    .map(|d| d.path().join(&name))
+                    .find(|p| p.is_file())
+            }
+        }
+    }
+
+    /// Lets the agent user write the work dir and its agent's config dir. Only the
+    /// first turn (or one after the user changed) has anything to give; the host's
+    /// own state stays with the host.
+    fn prepare(&self, u: &RunAs) -> std::io::Result<()> {
+        let o = &self.0.opts;
+        let skip = [
+            self.0.state_dir.as_path(),
+            self.0.credentials_root.as_path(),
+        ];
+        let config = match o.agent {
+            Agent::Copilot => &o.copilot_home,
+            Agent::Claude => &self.0.claude_config,
+        };
+        std::fs::create_dir_all(config)?;
+        // The dir that holds each message's GitHub credentials dir, which is given
+        // to the user once written; the agent must be able to get into it.
+        let credentials_parent = self.0.credentials_root.parent().unwrap_or(&o.work_dir);
+        std::fs::create_dir_all(credentials_parent)?;
+        for dir in [o.work_dir.as_path(), config, credentials_parent] {
+            if !owned_by(dir, u) {
+                chown_tree(dir, u, &skip)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs the agent for one prompt. The agent resumes the same session across turns.
     async fn run_agent(&self, text: &str, mut env: EnvChanges) -> Outcome {
         let o = &self.0.opts;
+        let user = match &self.0.run_as {
+            Ok(u) => u.as_ref(),
+            Err(e) => {
+                return Outcome {
+                    exit_code: 1,
+                    stdout: String::new(),
+                    stderr: e.clone(),
+                }
+            }
+        };
+        if let Some(u) = user {
+            if let Err(e) = self.prepare(u) {
+                return Outcome {
+                    exit_code: 1,
+                    stdout: String::new(),
+                    stderr: format!("could not give the work dir to '{}': {e}", u.name),
+                };
+            }
+        }
         if let Some(cmd) = &o.agent_cmd {
             env.push((
                 "WORKSPACES_SESSION_ID".into(),
@@ -475,7 +656,10 @@ impl AgentHost {
                 Some(o.copilot_home.to_string_lossy().into_owned()),
             ));
             let args = ["-c", cmd, "agent", text].map(String::from);
-            return run("sh", &args, &o.work_dir, &o.base_env, &env).await;
+            return run("sh", &args, &o.work_dir, &o.base_env, &env, user).await;
+        }
+        if o.agent == Agent::Claude {
+            return self.run_claude(text, env, user).await;
         }
         let started = self.0.marker.exists();
         let mut args: Vec<String> = [
@@ -494,9 +678,35 @@ impl AgentHost {
         } else {
             args.extend(["--session-id".into(), self.0.session_id.clone()]);
         }
-        let outcome = run("copilot", &args, &o.work_dir, &o.base_env, &env).await;
+        let outcome = run("copilot", &args, &o.work_dir, &o.base_env, &env, user).await;
         if !started && outcome.exit_code == 0 {
             let _ = std::fs::create_dir_all(&o.copilot_home);
+            let _ = std::fs::write(&self.0.marker, &self.0.session_id);
+        }
+        outcome
+    }
+
+    /// Claude Code in print mode. It refuses `--dangerously-skip-permissions` as
+    /// root, so it relies on the agent running as [`AGENT_USER`].
+    async fn run_claude(&self, text: &str, mut env: EnvChanges, user: Option<&RunAs>) -> Outcome {
+        let o = &self.0.opts;
+        // A session the CLI already saved can only be resumed, even if its first turn failed.
+        let started = self.0.marker.exists() || self.events_file().is_some();
+        let mut args: Vec<String> = ["-p", text, "--dangerously-skip-permissions"]
+            .map(String::from)
+            .into();
+        if started {
+            args.extend(["--resume".into(), self.0.session_id.clone()]);
+        } else {
+            args.extend(["--session-id".into(), self.0.session_id.clone()]);
+        }
+        env.push((
+            "CLAUDE_CONFIG_DIR".into(),
+            Some(self.0.claude_config.to_string_lossy().into_owned()),
+        ));
+        let outcome = run("claude", &args, &o.work_dir, &o.base_env, &env, user).await;
+        if !started && outcome.exit_code == 0 {
+            let _ = std::fs::create_dir_all(&self.0.claude_config);
             let _ = std::fs::write(&self.0.marker, &self.0.session_id);
         }
         outcome
@@ -598,6 +808,12 @@ impl AgentHost {
             .find(|(k, _)| k == "PATH")
             .map_or("", |(_, v)| v.as_str());
         let env = write_credentials(dir, &token, path).map_err(|e| e.to_string())?;
+        // The agent user reads the token through the askpass and helper scripts.
+        if let Ok(Some(u)) = &self.0.run_as {
+            if dir.starts_with(&self.0.credentials_root) {
+                chown_tree(&self.0.credentials_root, u, &[]).map_err(|e| e.to_string())?;
+            }
+        }
         let (host, token_path, dir, refresh) = (
             self.clone(),
             token_path.to_owned(),
@@ -632,9 +848,14 @@ impl AgentHost {
     }
 
     /// Reads from `offset` until the buffer holds a complete line (or the file ends).
-    fn read_chunk(&self, offset: u64, size: u64) -> std::io::Result<(Vec<u8>, Option<usize>)> {
+    fn read_chunk(
+        &self,
+        path: &Path,
+        offset: u64,
+        size: u64,
+    ) -> std::io::Result<(Vec<u8>, Option<usize>)> {
         use std::io::{Read, Seek, SeekFrom};
-        let mut file = std::fs::File::open(&self.0.events_file)?;
+        let mut file = std::fs::File::open(path)?;
         let mut want = CHUNK;
         loop {
             let len = want.min(size - offset);
@@ -657,9 +878,12 @@ impl AgentHost {
 
     /// Posts new complete lines of the session log (≤ ~1 MB per post), tracking the byte offset on disk.
     async fn ship_events(&self) -> Res<()> {
+        let Some(events_file) = self.events_file() else {
+            return Ok(());
+        };
         let mut offset = self.read_offset();
         loop {
-            let Ok(meta) = std::fs::metadata(&self.0.events_file) else {
+            let Ok(meta) = std::fs::metadata(&events_file) else {
                 return Ok(());
             };
             let size = meta.len();
@@ -669,7 +893,9 @@ impl AgentHost {
             if size == offset {
                 return Ok(());
             }
-            let (buf, end) = self.read_chunk(offset, size).map_err(|e| e.to_string())?;
+            let (buf, end) = self
+                .read_chunk(&events_file, offset, size)
+                .map_err(|e| e.to_string())?;
             let Some(end) = end else {
                 return Ok(());
             };
@@ -799,7 +1025,13 @@ impl AgentHost {
         let result = if outcome.exit_code == 0 {
             json!({"answer": outcome.stdout})
         } else {
-            json!({"error": format!("exit {}: {}", outcome.exit_code, tail(&outcome.stderr, TAIL))})
+            // Some CLIs (Claude Code) print why they failed on stdout.
+            let detail = if outcome.stderr.trim().is_empty() {
+                &outcome.stdout
+            } else {
+                &outcome.stderr
+            };
+            json!({"error": format!("exit {}: {}", outcome.exit_code, tail(detail, TAIL))})
         };
         if self
             .retry("report", || self.report(&id, &result))

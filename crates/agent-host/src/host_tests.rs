@@ -131,6 +131,9 @@ struct Extra {
     github_tokens: Vec<&'static str>,
     credentials_dir: Option<PathBuf>,
     init_credentials_dir: Option<PathBuf>,
+    agent: Agent,
+    agent_user: Option<&'static str>,
+    passwd_file: Option<PathBuf>,
 }
 
 async fn setup(name: &str, script: Vec<Reply>, agent_cmd: Option<&str>, extra: Extra) -> Setup {
@@ -152,6 +155,11 @@ async fn setup(name: &str, script: Vec<Reply>, agent_cmd: Option<&str>, extra: E
     opts.init_credentials_dir = extra
         .init_credentials_dir
         .unwrap_or_else(|| home.with_file_name(format!("{name}-init-credentials")));
+    opts.agent = extra.agent;
+    opts.agent_user = extra.agent_user.map(str::to_owned);
+    if let Some(p) = extra.passwd_file {
+        opts.passwd_file = p;
+    }
     for (k, v) in extra.env {
         opts.base_env.retain(|(name, _)| name != k);
         opts.base_env.push((k.into(), v.into()));
@@ -711,4 +719,168 @@ async fn hands_init_github_credentials_and_wipes_them_after() {
         .contains("password=ghs_init"));
     assert!(!creds.exists());
     assert_eq!(s.svc.result(), json!({}));
+}
+
+/// A stand-in agent CLI named `name` that runs `script`.
+fn fake_cli(dir: &str, name: &str, script: &str) -> PathBuf {
+    let bin = scratch(dir);
+    std::fs::write(bin.join(name), format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(
+        bin.join(name),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    bin
+}
+
+#[tokio::test]
+async fn starts_the_claude_session_on_the_first_turn_and_resumes_it_later() {
+    // Prints its arguments and env, and saves the session log the way Claude Code does.
+    let bin = fake_cli(
+        "claude-bin",
+        "claude",
+        r#"echo "$@ config=$CLAUDE_CONFIG_DIR"
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/-work"
+echo '{"type":"user"}' >> "$CLAUDE_CONFIG_DIR/projects/-work/$(echo "$@" | sed 's/.* //').jsonl""#,
+    );
+    let s = setup(
+        "claude-session",
+        // Each turn posts its events, then its result.
+        vec![
+            message("m1", "one"),
+            ok(json!({})),
+            ok(json!({})),
+            message("m2", "two"),
+            ok(json!({})),
+            ok(json!({})),
+        ],
+        None,
+        Extra {
+            path: Some(bin),
+            agent: Agent::Claude,
+            ..Default::default()
+        },
+    )
+    .await;
+    s.host.step().await;
+    s.host.step().await;
+    let id = session_id_for("ns/k1");
+    let config = s.home.join(".claude");
+    let answers: Vec<Value> = s
+        .svc
+        .calls()
+        .iter()
+        .filter(|c| c.url.ends_with("/result"))
+        .map(|c| serde_json::from_str::<Value>(&c.body).unwrap()["answer"].clone())
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            format!(
+                "-p one --dangerously-skip-permissions --session-id {id} config={}\n",
+                config.display()
+            ),
+            format!(
+                "-p two --dangerously-skip-permissions --resume {id} config={}\n",
+                config.display()
+            ),
+        ]
+    );
+    // Claude's session log is shipped like Copilot's.
+    let events: Vec<Value> = s
+        .svc
+        .calls()
+        .iter()
+        .filter(|c| c.url.ends_with("/events"))
+        .map(|c| serde_json::from_str(&c.body).unwrap())
+        .collect();
+    assert_eq!(events[0]["lines"], json!([r#"{"type":"user"}"#]));
+}
+
+#[tokio::test]
+async fn resumes_a_claude_session_the_cli_saved_even_if_its_first_turn_failed() {
+    let bin = fake_cli("claude-failed-bin", "claude", "echo \"$@\"");
+    let s = setup(
+        "claude-failed",
+        vec![message("m1", "one"), ok(json!({}))],
+        None,
+        Extra {
+            path: Some(bin),
+            agent: Agent::Claude,
+            ..Default::default()
+        },
+    )
+    .await;
+    let id = session_id_for("ns/k1");
+    let dir = s.home.join(".claude/projects/-work");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{id}.jsonl")), "").unwrap();
+    s.host.step().await;
+    assert_eq!(
+        s.svc.result()["answer"],
+        format!("-p one --dangerously-skip-permissions --resume {id}\n")
+    );
+}
+
+#[tokio::test]
+async fn reports_stdout_when_a_failing_agent_prints_nothing_on_stderr() {
+    let bin = fake_cli("claude-login-bin", "claude", "echo 'Not logged in'; exit 1");
+    let s = setup(
+        "claude-login",
+        vec![message("m1", "one"), ok(json!({}))],
+        None,
+        Extra {
+            path: Some(bin),
+            agent: Agent::Claude,
+            ..Default::default()
+        },
+    )
+    .await;
+    s.host.step().await;
+    assert_eq!(s.svc.result()["error"], "exit 1: Not logged in\n");
+}
+
+#[tokio::test]
+async fn fails_the_turn_when_the_agent_user_does_not_exist() {
+    let passwd = scratch("passwd").join("passwd");
+    std::fs::write(&passwd, "root:x:0:0:root:/root:/bin/sh\n").unwrap();
+    let s = setup(
+        "no-user",
+        vec![message("m1", "one"), ok(json!({}))],
+        Some("echo ran"),
+        Extra {
+            agent_user: Some(AGENT_USER),
+            passwd_file: Some(passwd),
+            ..Default::default()
+        },
+    )
+    .await;
+    s.host.step().await;
+    assert_eq!(
+        s.svc.result()["error"],
+        "exit 1: agent user 'agent' does not exist in the box"
+    );
+}
+
+#[test]
+fn looks_up_a_user_in_passwd() {
+    let passwd = "root:x:0:0:root:/root:/bin/sh\nnode:x:1000:1000::/home/node:/bin/bash\n";
+    assert_eq!(
+        lookup_user(passwd, "node"),
+        Some(RunAs {
+            name: "node".into(),
+            uid: 1000,
+            gid: 1000,
+            home: "/home/node".into()
+        })
+    );
+    assert_eq!(lookup_user(passwd, "nobody"), None);
+}
+
+#[test]
+fn parses_the_agent_name() {
+    assert_eq!(Agent::parse(""), Some(Agent::Copilot));
+    assert_eq!(Agent::parse("copilot"), Some(Agent::Copilot));
+    assert_eq!(Agent::parse("claude"), Some(Agent::Claude));
+    assert_eq!(Agent::parse("codex"), None);
 }

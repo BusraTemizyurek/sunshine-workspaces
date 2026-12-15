@@ -296,6 +296,7 @@ impl Workspaces {
         let mut env = d.box_env.clone();
         env.insert("WORKSPACES_TOKEN".into(), token);
         env.insert("WORKSPACES_WORKSPACE".into(), format!("{ns}/{key}"));
+        env.extend(def.agent.box_env());
         let runtime = (d.runtime_for)(&settings).map_err(|e| CoreError {
             kind: ErrorKind::Unavailable,
             message: format!("Box could not be created: {e}"),

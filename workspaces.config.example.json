@@ -11,6 +11,15 @@
         "team": "platform"
       }
     },
+    "claude": {
+      "box": {
+        "type": "docker",
+        "image": "workspaces/default:dev"
+      },
+      "agent": {
+        "type": "claude"
+      }
+    },
     "dev": {
       "box": {
         "type": "fake"

@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 use ws_box::BoxSettings;
 use ws_box_aca::AcaBoxSettings;
 use ws_box_docker::DockerBoxSettings;
-use ws_core::{GithubAppDef, Installation, NamespaceDef};
+use ws_core::{AgentKind, GithubAppDef, Installation, NamespaceDef};
 
 /// Where a secret lives; config never holds the secret itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +304,23 @@ fn github_app(issues: &mut Issues, v: Option<&Value>, path: &[String]) -> Option
     })
 }
 
+/// `{"type": "copilot" | "claude"}`.
+fn agent(issues: &mut Issues, v: &Value, path: &[String]) -> Option<AgentKind> {
+    let map = strict(issues, Some(v), path, &["type"])?;
+    match map.get("type") {
+        None => Some(AgentKind::default()),
+        Some(Value::String(s)) if s == "copilot" => Some(AgentKind::Copilot),
+        Some(Value::String(s)) if s == "claude" => Some(AgentKind::Claude),
+        Some(_) => {
+            issues.add(
+                &at(path, "type"),
+                r#"Invalid option: expected one of "copilot"|"claude""#,
+            );
+            None
+        }
+    }
+}
+
 struct Parsed {
     def: NamespaceDef,
     app: Option<AppConfig>,
@@ -322,6 +339,7 @@ fn namespace(issues: &mut Issues, name: &str, v: &Value, path: &[String]) -> Opt
             "labels",
             "copilot",
             "init",
+            "agent",
         ],
     )?;
     let box_settings = box_settings(issues, map.get("box"), &at(path, "box"));
@@ -352,10 +370,15 @@ fn namespace(issues: &mut Issues, name: &str, v: &Value, path: &[String]) -> Opt
                 .and_then(|a| github_app(issues, Some(a), &at(&cpath, "githubApp")))
         }
     };
+    let agent = match map.get("agent") {
+        None => Some(AgentKind::default()),
+        Some(a) => agent(issues, a, &at(path, "agent")),
+    };
     if issues.0.len() != before {
         return None;
     }
     let mut def = NamespaceDef::new(name, box_settings?);
+    def.agent = agent?;
     def.labels = labels?;
     def.default_ttl = default_ttl?;
     def.idle_timeout = idle_timeout?;
@@ -422,6 +445,24 @@ mod tests {
 
     fn parse(raw: Value) -> Result<Vec<NamespaceDef>, String> {
         parse_config(&raw, &no_secrets)
+    }
+
+    #[test]
+    fn parses_the_agent() {
+        let defs = parse(json!({"namespaces": {
+            "a": {"box": {"type": "fake"}, "agent": {"type": "claude"}},
+            "b": {"box": {"type": "fake"}},
+        }}))
+        .unwrap();
+        assert_eq!(defs[0].agent, AgentKind::Claude);
+        assert_eq!(defs[1].agent, AgentKind::Copilot);
+    }
+
+    #[test]
+    fn rejects_an_unknown_agent_or_key() {
+        let e = parse(json!({"namespaces": {"a": {"box": {"type": "fake"}, "agent": {"type": "codex", "user": "node"}}}})).unwrap_err();
+        assert!(e.contains("expected one of \"copilot\"|\"claude\""), "{e}");
+        assert!(e.contains("Unrecognized key: \"user\""), "{e}");
     }
 
     #[test]

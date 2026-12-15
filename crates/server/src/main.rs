@@ -228,8 +228,12 @@ async fn main() {
         .unwrap_or_else(|| format!("http://host.docker.internal:{internal_port}"));
 
     let mut box_env = BTreeMap::from([("WORKSPACES_URL".to_string(), internal_url.clone())]);
-    // Temporary: the box's Copilot CLI auth comes straight from the server env.
-    for name in ["COPILOT_GITHUB_TOKEN", "WORKSPACES_AGENT_CMD"] {
+    // Temporary: the box's agent auth (Copilot CLI, Claude Code) comes straight from the server env.
+    for name in [
+        "COPILOT_GITHUB_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "WORKSPACES_AGENT_CMD",
+    ] {
         if let Some(v) = env(name).filter(|v| !v.is_empty()) {
             box_env.insert(name.into(), v);
         }
