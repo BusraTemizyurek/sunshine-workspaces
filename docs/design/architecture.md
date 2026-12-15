@@ -37,8 +37,8 @@ durable AI conversation bound to a box: `workspace = box + AI session`.
 - API: create/configure, post message, read state, stream output, delete.
 - Owns the **per-workspace inbox** (ordered, durable, deduplicated) and the
   workspace record. Storage goes through a pluggable key-value store: SQLite
-  is implemented; hosted backends (e.g. Postgres, Cosmos DB, Azure Table) are
-  future work. The inbox itself is planned.
+  and Azure Storage (Table for state, append blobs for transcripts) are
+  implemented. The inbox itself is planned.
 - Serves the **namespaces** declared in its config file. Each namespace sets
   its box settings inline (box type, e.g. `docker`, plus that type's settings
   such as the image), a default TTL and labels. Namespaces are read-only over

@@ -1,6 +1,5 @@
 //! `BoxRuntime` on Azure Container Apps sandboxes, through the data-plane REST API.
 
-mod credential;
 mod rest;
 
 use std::sync::Arc;
@@ -14,8 +13,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use ws_box::{BoxCapabilities, BoxError, BoxRef, BoxRuntime, BoxSpec, Snapshot};
 
-pub use credential::{credential_for, TokenCredential};
-pub use rest::{endpoint_for_region, RestClient, RetryPolicy, API_VERSION, DATA_PLANE_SCOPE};
+pub use rest::{endpoint_for_region, RestClient, API_VERSION, DATA_PLANE_SCOPE};
+pub use ws_azure::{credential_for, RetryPolicy, TokenCredential};
 
 /// Config settings for an Azure Container Apps sandbox box.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

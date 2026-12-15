@@ -1,6 +1,7 @@
 //! Azure AD tokens: managed identity, or a default chain like `DefaultAzureCredential`
 //! (environment client secret → workload identity → managed identity → Azure CLI).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -40,7 +41,8 @@ enum Source {
 struct Cached {
     sources: Vec<Source>,
     http: reqwest::Client,
-    cache: Mutex<Option<Token>>,
+    /// Per scope.
+    cache: Mutex<HashMap<String, Token>>,
 }
 
 /// `clientId` selects a user-assigned managed identity; without it, the default chain.
@@ -52,7 +54,7 @@ pub fn credential_for(client_id: Option<String>) -> Arc<dyn TokenCredential> {
     Arc::new(Cached {
         sources,
         http: reqwest::Client::new(),
-        cache: Mutex::new(None),
+        cache: Mutex::new(HashMap::new()),
     })
 }
 
@@ -247,21 +249,24 @@ async fn parse(res: reqwest::Response) -> Result<(String, u64), String> {
 #[async_trait]
 impl TokenCredential for Cached {
     async fn token(&self, scopes: &[&str]) -> Result<String, String> {
+        let scope = *scopes.first().ok_or("no token scope")?;
         let mut cache = self.cache.lock().await;
-        if let Some(t) = cache.as_ref().filter(|t| t.expires > Instant::now()) {
+        if let Some(t) = cache.get(scope).filter(|t| t.expires > Instant::now()) {
             return Ok(t.value.clone());
         }
-        let scope = scopes.first().copied().unwrap_or(crate::DATA_PLANE_SCOPE);
         let mut errors = Vec::new();
         for src in &self.sources {
             match self.fetch(src, scope).await {
                 Ok((value, secs)) => {
                     let expires =
                         Instant::now() + Duration::from_secs(secs.saturating_sub(300).max(30));
-                    *cache = Some(Token {
-                        value: value.clone(),
-                        expires,
-                    });
+                    cache.insert(
+                        scope.to_string(),
+                        Token {
+                            value: value.clone(),
+                            expires,
+                        },
+                    );
                     return Ok(value);
                 }
                 Err(e) => errors.push(e),

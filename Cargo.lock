@@ -307,6 +307,7 @@ dependencies = [
  "block-buffer 0.10.4",
  "const-oid 0.9.6",
  "crypto-common 0.1.7",
+ "subtle",
 ]
 
 [[package]]
@@ -559,6 +560,15 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest 0.10.7",
+]
 
 [[package]]
 name = "http"
@@ -2414,6 +2424,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ws-azure"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "rand 0.8.8",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ws-box"
 version = "0.0.0"
 dependencies = [
@@ -2438,6 +2459,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "ws-azure",
  "ws-box",
 ]
 
@@ -2495,11 +2517,13 @@ dependencies = [
  "tokio",
  "tower",
  "uuid",
+ "ws-azure",
  "ws-box",
  "ws-box-aca",
  "ws-box-docker",
  "ws-core",
  "ws-store",
+ "ws-store-azure",
  "ws-store-sqlite",
  "ws-telemetry",
 ]
@@ -2512,6 +2536,23 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "ws-store-azure"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "hmac",
+ "reqwest",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "uuid",
+ "ws-azure",
+ "ws-store",
 ]
 
 [[package]]

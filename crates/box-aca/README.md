@@ -1,6 +1,6 @@
 # ws-box-aca
 
-A `BoxRuntime` on [Azure Container Apps sandboxes](https://learn.microsoft.com/azure/container-apps/) (hardware-isolated microVMs with memory snapshots). `create_aca_runtime_from_settings(settings)` talks to one sandbox group's data plane (`https://management.<region>.azuredevcompute.io`, api-version `2026-02-01-preview`) through a small REST client over reqwest (`rest.rs`), with tokens for scope `https://dynamicsessions.io/.default`. Credentials (`credential.rs`): managed identity (`clientId` when set) via IMDS/`IDENTITY_ENDPOINT`, then `AZURE_CLIENT_ID`/`AZURE_TENANT_ID`/`AZURE_CLIENT_SECRET`, then `az account get-access-token` (e.g. `az login` locally). Every long-running operation is polled every 250 ms and aborted after 120 s.
+A `BoxRuntime` on [Azure Container Apps sandboxes](https://learn.microsoft.com/azure/container-apps/) (hardware-isolated microVMs with memory snapshots). `create_aca_runtime_from_settings(settings)` talks to one sandbox group's data plane (`https://management.<region>.azuredevcompute.io`, api-version `2026-02-01-preview`) through a small REST client over reqwest (`rest.rs`), with tokens for scope `https://dynamicsessions.io/.default`. Credentials (from `ws-azure`): managed identity (`clientId` when set) via IMDS/`IDENTITY_ENDPOINT`, then `AZURE_CLIENT_ID`/`AZURE_TENANT_ID`/`AZURE_CLIENT_SECRET`, then `az account get-access-token` (e.g. `az login` locally). Every long-running operation is polled every 250 ms and aborted after 120 s.
 
 Capabilities: `snapshot: "memory"`.
 

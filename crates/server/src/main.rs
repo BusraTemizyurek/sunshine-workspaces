@@ -122,7 +122,7 @@ fn runtimes() -> RuntimeFor {
 }
 
 /// The state backend and the transcript store, picked together by `WORKSPACES_STORE`.
-fn open_store() -> Result<Store, String> {
+async fn open_store() -> Result<Store, String> {
     let kind = env("WORKSPACES_STORE").unwrap_or_else(|| "sqlite".into());
     match kind.as_str() {
         "memory" => Ok(Store::memory()),
@@ -143,6 +143,35 @@ fn open_store() -> Result<Store, String> {
                 Arc::new(ws_store_sqlite::file_transcripts(dir.join("transcripts")))
             };
             Ok(Store::new(backend, transcripts))
+        }
+        "azure" => {
+            let table = env("WORKSPACES_AZURE_TABLE").unwrap_or_else(|| "workspaces".into());
+            let container =
+                env("WORKSPACES_AZURE_CONTAINER").unwrap_or_else(|| "transcripts".into());
+            let cfg = match env("WORKSPACES_AZURE_STORAGE_CONNECTION_STRING") {
+                Some(cs) => {
+                    ws_store_azure::AzureConfig::from_connection_string(&cs, &table, &container)?
+                }
+                None => {
+                    let url = env("WORKSPACES_AZURE_STORAGE_ACCOUNT_URL").ok_or(
+                        "WORKSPACES_STORE=azure needs WORKSPACES_AZURE_STORAGE_ACCOUNT_URL or WORKSPACES_AZURE_STORAGE_CONNECTION_STRING",
+                    )?;
+                    let auth = ws_store_azure::Auth::Token(ws_azure::credential_for(env(
+                        "WORKSPACES_AZURE_CLIENT_ID",
+                    )));
+                    ws_store_azure::AzureConfig::from_account_url(
+                        &url,
+                        env("WORKSPACES_AZURE_TABLE_URL"),
+                        auth,
+                        &table,
+                        &container,
+                    )?
+                }
+            };
+            let (backend, transcripts) = ws_store_azure::open(&cfg)
+                .await
+                .map_err(|e| format!("Azure storage: {e}"))?;
+            Ok(Store::new(Arc::new(backend), Arc::new(transcripts)))
         }
         other => Err(format!("Unknown WORKSPACES_STORE '{other}'")),
     }
@@ -218,7 +247,7 @@ async fn main() {
         }
     }
 
-    let store = open_store().unwrap_or_else(|e| fail(&e));
+    let store = open_store().await.unwrap_or_else(|e| fail(&e));
     let core: Arc<Core> = Arc::new(create_core(CoreDeps {
         store,
         namespaces,

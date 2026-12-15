@@ -20,6 +20,8 @@ Service and agent host are Rust (cargo workspace in `crates/`); the web UI is Ty
 - `crates/box-aca` — `aca-sandbox` box type: `BoxRuntime` on Azure Container Apps sandboxes (memory snapshots) plus its settings parser.
 - `crates/store` — key-value `Backend` trait (get/batch/list with etags) and `TranscriptStore` trait (append-only session logs), in-memory implementations and shared contract test suites. No I/O.
 - `crates/store-sqlite` — `Backend` on SQLite (rusqlite, bundled) and `TranscriptStore` on local `.jsonl` files; the server's default.
+- `crates/azure` — shared Azure plumbing: Entra ID token credentials and retry policy (used by box-aca and store-azure).
+- `crates/store-azure` — `Backend` on Azure Table Storage and `TranscriptStore` on Azure append blobs.
 - `crates/telemetry` — optional OpenTelemetry export (OTLP) of requests, messages, box operations and metrics; off without `OTEL_EXPORTER_OTLP_ENDPOINT`.
 - `crates/agent-host` — runs inside each box; a static (musl) binary.
 - `apps/web` — web UI.

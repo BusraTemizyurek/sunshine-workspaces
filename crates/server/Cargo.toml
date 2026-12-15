@@ -23,6 +23,8 @@ ws-box-docker.workspace = true
 ws-core.workspace = true
 ws-store.workspace = true
 ws-store-sqlite.workspace = true
+ws-store-azure.workspace = true
+ws-azure.workspace = true
 ws-telemetry.workspace = true
 
 # musl's allocator is slow under multithreaded load; glibc's is fine, so native builds skip the C build.

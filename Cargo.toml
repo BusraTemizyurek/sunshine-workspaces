@@ -38,7 +38,9 @@ tokio = { version = "1", features = ["full"] }
 tower = "0.5"
 uuid = { version = "1", features = ["v4"] }
 
+ws-azure = { path = "crates/azure" }
 ws-store = { path = "crates/store" }
+ws-store-azure = { path = "crates/store-azure" }
 ws-store-sqlite = { path = "crates/store-sqlite" }
 ws-box = { path = "crates/box" }
 ws-box-docker = { path = "crates/box-docker" }

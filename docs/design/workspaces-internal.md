@@ -37,15 +37,16 @@ How the Workspaces Service is built inside. For the components around it, see
   small key-value `Backend` (`ws-store`): `get`, atomic
   single-partition `batch` of puts/deletes with etag preconditions
   (`StoreConflict` on failure), and ordered prefix `list`. SQLite
-  (`ws-store-sqlite`) and in-memory backends are implemented; hosted
-  backends (e.g. Postgres, Cosmos DB) are future work. Every backend must pass
+  (`ws-store-sqlite`), Azure Table Storage (`ws-store-azure`) and in-memory
+  backends are implemented. Every backend must pass
   the shared contract suite. Workspaces and their messages are stored (partition
   `messages/<ns>/<key>`); namespaces come from config. Session logs
   (transcripts) go through a second interface, `TranscriptStore` (`ws-store`):
   append a contiguous run of lines (concurrent appends never interleave),
   read a page by line offset within a UTF-16 budget, line count, delete. It
   has its own contract suite; the in-memory and local-file
-  (`<db dir>/transcripts/<ns>/<key>.jsonl`, `ws-store-sqlite`)
+  (`<db dir>/transcripts/<ns>/<key>.jsonl`, `ws-store-sqlite`) and Azure
+  append blob (`<container>/<ns>/<key>/<segment>.jsonl`, `ws-store-azure`)
   implementations pass it. `WORKSPACES_STORE` picks both. Logs written to the
   backend before this split (partition `session/<ns>/<key>`) are moved to the
   transcript store once at startup (`workspaces.migrateSessions`, idempotent,

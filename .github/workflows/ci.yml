@@ -24,6 +24,14 @@ jobs:
 
   rust:
     runs-on: ubuntu-latest
+    services:
+      azurite:
+        image: mcr.microsoft.com/azure-storage/azurite
+        ports:
+          - 10000:10000
+          - 10002:10002
+    env:
+      WORKSPACES_TEST_AZURE_CONNECTION_STRING: UseDevelopmentStorage=true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
