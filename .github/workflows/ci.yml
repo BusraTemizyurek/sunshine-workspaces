@@ -19,6 +19,9 @@ jobs:
       - run: pnpm exec biome check .
       - run: pnpm typecheck
       - run: pnpm -r build
+      # The server embeds the committed spec; it must match the contract and be valid OpenAPI 3.1.
+      - run: pnpm --filter @workspaces/contract check:openapi
+      - run: git diff --exit-code -- packages/contract/openapi.json
       - run: pnpm exec vitest run
       - run: pnpm knip
 

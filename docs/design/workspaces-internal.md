@@ -10,8 +10,8 @@ How the Workspaces Service is built inside. For the components around it, see
 
 - **Transports** are thin adapters. Each one turns a request into a `ctx` and
   a core call, then maps the result back.
-  - **HTTP `/api/v1`**: routes and problem+json errors (OpenAPI spec
-    generation is planned). It also serves the Web UI.
+  - **HTTP `/api/v1`**: routes and problem+json errors, described by an
+    OpenAPI 3.1 spec generated from `packages/contract`. It also serves the Web UI.
   - **MCP** (planned): each tool calls the core directly.
   - **Later**: gRPC, or in-process calls for tests and the single executable.
 - **Core API**: plain Rust functions such as

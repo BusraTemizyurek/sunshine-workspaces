@@ -12,7 +12,7 @@ use axum::extract::{MatchedPath, Path, RawQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put, MethodRouter};
 use axum::Router;
 use serde::Serialize;
 use serde_json::Value;
@@ -383,29 +383,68 @@ async fn session(
     )
 }
 
-/// The public API, under `/api/v1`.
-pub fn public_routes() -> Router<AppState> {
+/// The OpenAPI 3.1 document for the public API, generated from `@workspaces/contract`.
+pub const OPENAPI: &str = include_str!("../../../packages/contract/openapi.json");
+
+/// Scalar's API reference, loaded from its CDN, pointed at the spec.
+const DOCS_HTML: &str = r#"<!doctype html>
+<html>
+  <head>
+    <title>Workspaces API</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+  </head>
+  <body>
+    <script id="api-reference" data-url="/api/v1/openapi.json"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+  </body>
+</html>
+"#;
+
+/// The public API routes, one entry per method and path, as `openapi.json` describes them.
+fn public_route_table() -> Vec<(Method, String, MethodRouter<AppState>)> {
+    let ns = "/api/v1/namespaces/{ns}";
     let ws = "/api/v1/namespaces/{ns}/workspaces/{key}";
-    Router::new()
-        .route("/api/v1/namespaces", get(list_namespaces))
-        .route("/api/v1/namespaces/{ns}", get(get_namespace))
-        .route("/api/v1/namespaces/{ns}/metrics", get(namespace_metrics))
-        .route("/api/v1/namespaces/{ns}/workspaces", get(list_workspaces))
+    vec![
+        (
+            Method::GET,
+            "/api/v1/namespaces".into(),
+            get(list_namespaces),
+        ),
+        (Method::GET, ns.into(), get(get_namespace)),
+        (Method::GET, format!("{ns}/metrics"), get(namespace_metrics)),
+        (
+            Method::GET,
+            format!("{ns}/workspaces"),
+            get(list_workspaces),
+        ),
+        (Method::POST, ws.into(), post(create_workspace)),
+        (Method::GET, ws.into(), get(get_workspace)),
+        (Method::PUT, ws.into(), put(update_workspace)),
+        (Method::DELETE, ws.into(), delete(delete_workspace)),
+        (Method::GET, format!("{ws}/metrics"), get(workspace_metrics)),
+        (Method::POST, format!("{ws}/hibernate"), post(hibernate)),
+        (Method::POST, format!("{ws}/resume"), post(resume)),
+        (Method::POST, format!("{ws}/messages"), post(send_message)),
+        (Method::GET, format!("{ws}/messages"), get(list_messages)),
+        (Method::GET, format!("{ws}/session"), get(session)),
+    ]
+}
+
+/// The public API, under `/api/v1`, plus its OpenAPI document and docs page.
+pub fn public_routes() -> Router<AppState> {
+    let router = Router::new()
         .route(
-            ws,
-            post(create_workspace)
-                .get(get_workspace)
-                .put(update_workspace)
-                .delete(delete_workspace),
+            "/api/v1/openapi.json",
+            get(|| async { raw(200, "application/json", OPENAPI.into()) }),
         )
-        .route(&format!("{ws}/metrics"), get(workspace_metrics))
-        .route(&format!("{ws}/hibernate"), post(hibernate))
-        .route(&format!("{ws}/resume"), post(resume))
         .route(
-            &format!("{ws}/messages"),
-            post(send_message).get(list_messages),
-        )
-        .route(&format!("{ws}/session"), get(session))
+            "/api/v1/docs",
+            get(|| async { raw(200, "text/html; charset=UTF-8", DOCS_HTML.into()) }),
+        );
+    public_route_table()
+        .into_iter()
+        .fold(router, |r, (_, path, handler)| r.route(&path, handler))
 }
 
 // ---- internal routes (`/internal/v1`) --------------------------------------

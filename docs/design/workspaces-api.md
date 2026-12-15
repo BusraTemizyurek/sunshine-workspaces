@@ -32,6 +32,12 @@ High-level shape of the public Workspaces API. See
 All paths are under `/api/v1`. Bodies are JSON; schemas use TypeScript notation.
 Timestamps are ISO 8601 strings. Errors use the shape in [Errors](#errors).
 
+The server serves the exact contract as OpenAPI 3.1 at `GET /api/v1/openapi.json`,
+with a browsable reference at `/api/v1/docs`. The spec is generated from the
+zod schemas and route table in `packages/contract` (`openapi.json`), so it, not
+the sketches below, is authoritative for field-level detail. The internal agent
+host API (`/internal/v1`) is not part of it.
+
 ### Namespaces
 
 Namespaces are declared in the server config file, not created over the API
