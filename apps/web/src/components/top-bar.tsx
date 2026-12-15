@@ -38,7 +38,9 @@ export const TopBar = ({ ns, section }: { ns: string; section: "workspaces" | "n
           >
             Namespaces
           </a>
-          <a href="/api/v1/docs">API</a>
+          <a href="/api/v1/docs" target="_blank" rel="noopener">
+            API
+          </a>
         </nav>
         <div className="spacer" />
         <NamespacePicker ns={ns} />
