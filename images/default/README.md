@@ -1,7 +1,20 @@
 # images/default
 
-The default box image: `node:24-slim`, git, a pinned GitHub CLI (`gh`, from the official cli.github.com apt repo; bump `GH_VERSION`), the Azure CLI (`az`, latest from Microsoft's packages.microsoft.com apt repo; adds about 630 MB), a pinned Copilot CLI, a pinned Claude Code (`claude`; `CLAUDE_CONFIG_DIR=/work/.claude-config`, so a project's own `/work/.claude` stays its own, and `DISABLE_AUTOUPDATER=1`) and the static (musl) Rust agent host `/opt/workspaces/agent-host` as `CMD`. Build it with `pnpm image:build` (tag `workspaces/default:dev`, `linux/amd64`). The build context holds `<arch>/agent-host`; the Dockerfile picks it by `TARGETARCH`. CI publishes it multi-arch as `ghcr.io/altinokdarici/workspaces-box` (Node, `gh`, `az` and Copilot CLI all ship arm64; ACA sandboxes need `linux/amd64`).
+The default box image: `node:24-slim`, git, a pinned GitHub CLI (`gh`, from the official cli.github.com apt repo; bump `GH_VERSION`), a pinned Copilot CLI, a pinned Claude Code (`claude`; `CLAUDE_CONFIG_DIR=/work/.claude-config`, so a project's own `/work/.claude` stays its own, and `DISABLE_AUTOUPDATER=1`) and the static (musl) Rust agent host `/opt/workspaces/agent-host` as `CMD`. Build it with `pnpm image:build` (tag `workspaces/default:dev`, `linux/amd64`). The build context holds `<arch>/agent-host`; the Dockerfile picks it by `TARGETARCH`. CI publishes it multi-arch as `ghcr.io/altinokdarici/workspaces-box` (Node, `gh` and Copilot CLI all ship arm64; ACA sandboxes need `linux/amd64`).
 
-TLS: `ca-certificates` is installed, and `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` (plus `NODE_USE_SYSTEM_CA`) and `REQUESTS_CA_BUNDLE` point at `/etc/ssl/certs/ca-certificates.crt`, so Copilot CLI (Node), OpenSSL and Python tools trust a TLS-inspecting egress proxy (ACA sandboxes) whose CA is in the system store. `az` bundles its own Python and certifi; `REQUESTS_CA_BUNDLE` covers it and its certifi `cacert.pem` files are also symlinked to the system bundle. Other Python tools: keep `REQUESTS_CA_BUNDLE` set or symlink their certifi bundle the same way. In ACA boxes, `az login --identity` uses the sandbox group's managed identity (`AZURE_CLIENT_ID` selects one when the namespace sets `managedIdentityClientId`).
+TLS: `ca-certificates` is installed, and `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` (plus `NODE_USE_SYSTEM_CA`) and `REQUESTS_CA_BUNDLE` point at `/etc/ssl/certs/ca-certificates.crt`, so Copilot CLI (Node), OpenSSL and Python tools trust a TLS-inspecting egress proxy (ACA sandboxes) whose CA is in the system store. Python tools with their own certifi bundle: keep `REQUESTS_CA_BUNDLE` set or symlink their `cacert.pem` to the system bundle.
+
+The image does not include the Azure CLI (`az`; it added about 630 MB). For workloads that need it (e.g. `az login --identity` with a namespace managed identity), extend the image:
+
+```dockerfile
+FROM ghcr.io/altinokdarici/workspaces-box:<version>
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends curl \
+  && curl -fsSL https://aka.ms/InstallAzureCLIDeb | bash \
+  && find /opt/az -path '*/certifi/cacert.pem' -exec ln -sf /etc/ssl/certs/ca-certificates.crt {} \; \
+  && rm -rf /var/lib/apt/lists/*
+```
+
+Point the namespace's `image` at it. In ACA boxes, `az login --identity --client-id $AZURE_CLIENT_ID` uses the namespace's managed identity (`AZURE_CLIENT_ID` is set when the namespace sets `managedIdentityClientId`). Alternatively install it in the namespace `init` (simpler, but slower for every new box).
 
 Agent user: the image has a non-root `agent` user. The agent host runs as root and runs every turn as `agent` (see `crates/agent-host/README.md`), so the agent can't read the host's box token. Other box images need the same user.

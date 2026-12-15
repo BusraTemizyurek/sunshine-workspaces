@@ -318,7 +318,7 @@ when the current state began.
   managed identity may be attached to the group; every box in the group can
   use it, which is why groups aren't shared between namespaces. If the
   namespace sets `managedIdentityClientId`, it goes into the box env file as
-  `AZURE_CLIENT_ID` so `az login --identity` (the default image has `az`)
+  `AZURE_CLIENT_ID` so `az login --identity` (the default image has no `az`; add it in a custom image)
   and Azure SDKs pick it. Setup (sandbox group, optional identity, disk
   image import, role assignments) is in the package README.
 
