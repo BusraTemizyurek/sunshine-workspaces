@@ -24,6 +24,15 @@
         "src/**/*.{ts,tsx}"
       ]
     },
+    "site": {
+      "entry": [
+        "src/build.ts",
+        "src/serve.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
     "packages/contract": {
       "project": [
         "src/**/*.ts"

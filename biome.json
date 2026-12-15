@@ -4,6 +4,7 @@
     "includes": [
       "apps/**",
       "packages/**",
+      "site/**",
       "*.json",
       "*.ts",
       "!**/dist",
@@ -22,5 +23,19 @@
         "useBlockStatements": "error"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "site/**/*.css"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noDescendingSpecificity": "off"
+          }
+        }
+      }
+    }
+  ]
 }
