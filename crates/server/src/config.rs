@@ -414,6 +414,21 @@ fn namespace(issues: &mut Issues, name: &str, v: &Value, path: &[String]) -> Opt
     })
 }
 
+/// Gives Claude namespaces without their own `agent.token` the server's token
+/// (`CLAUDE_CODE_OAUTH_TOKEN`). Boxes fetch it per running message from
+/// `…/agent-token`, so it is never in a box's env or settings.
+pub fn default_agent_token(defs: &mut [NamespaceDef], token: Option<String>) {
+    let Some(token) = token else {
+        return;
+    };
+    for def in defs
+        .iter_mut()
+        .filter(|d| d.agent == AgentKind::Claude && d.agent_token.is_none())
+    {
+        def.agent_token = Some(Secret(token.trim().into()));
+    }
+}
+
 /// Validates a parsed config file. `read_secret` resolves secret references
 /// (a GitHub App private key, an agent token).
 pub fn parse_config(raw: &Value, read_secret: ReadSecret<'_>) -> Result<Vec<NamespaceDef>, String> {
@@ -539,6 +554,27 @@ mod tests {
     fn reports_an_agent_token_that_cannot_be_read() {
         let e = parse(json!({"namespaces": {"a": {"box": {"type": "fake"}, "agent": {"type": "claude", "token": {"env": "X"}}}}})).unwrap_err();
         assert!(e.contains("could not read agent.token"), "{e}");
+    }
+
+    #[test]
+    fn gives_claude_namespaces_without_a_token_the_server_one() {
+        let mut defs = parse_config(
+            &json!({"namespaces": {
+                "own": {"box": {"type": "fake"}, "agent": {"type": "claude", "token": {"env": "X"}}},
+                "plain": {"box": {"type": "fake"}, "agent": {"type": "claude"}},
+                "copilot": {"box": {"type": "fake"}},
+            }}),
+            &|_| Ok("ns-token".into()),
+        )
+        .unwrap();
+        default_agent_token(&mut defs, None);
+        assert_eq!(defs[1].agent_token, None);
+        default_agent_token(&mut defs, Some("server-token\n".into()));
+        let tokens: Vec<_> = defs
+            .iter()
+            .map(|d| d.agent_token.as_ref().map(|s| s.0.as_str()))
+            .collect();
+        assert_eq!(tokens, [Some("ns-token"), Some("server-token"), None]);
     }
 
     #[test]
