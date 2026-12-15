@@ -278,8 +278,8 @@ type Latency = { count; sumMs; minMs; maxMs; buckets: number[12]; p50Ms; p95Ms }
 
 #### `GET /workspaces/{key}/session?offset=N`
 
-The agent's redacted session log (Copilot `events.jsonl` lines plus
-`workspaces.turn` markers), from line `offset`. Returns up to 2 MiB:
+The agent's redacted session log (Copilot `events.jsonl` lines or Claude Code
+session records, plus `workspaces.turn` markers), from line `offset`. Returns up to 2 MiB:
 
 ```ts
 { lines: string[]; nextOffset: number; more: boolean }

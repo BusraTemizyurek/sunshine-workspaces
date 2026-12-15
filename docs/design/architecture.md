@@ -116,9 +116,12 @@ only creates, hibernates, resumes and destroys boxes; everything else
   and killed its processes; if it can't, it holds hibernate. After a
   memory-snapshot resume its box token only works for exchanging it for a new
   one (`POST …/token`), so a token in a snapshot is useless.
-- During and after each turn the host ships new complete lines of
-  `$COPILOT_HOME/session-state/<sessionId>/events.jsonl` to `POST …/events` by
-  byte offset (kept in a local file). The service redacts them and appends
+- During and after each turn the host ships new complete lines of the
+  agent's session log (Copilot's
+  `$COPILOT_HOME/session-state/<sessionId>/events.jsonl`, or Claude Code's
+  `<sessionId>.jsonl` with only its `user`, `assistant`, `system`, `summary`
+  and `cost-state` records) to `POST …/events` by byte offset (kept in a
+  local file). The service redacts them and appends
   them to the workspace's session log after the turn marker it wrote on
   claim. The web UI renders that log as the transcript.
 - A namespace's `agent` picks the CLI: Copilot CLI (default) or Claude Code

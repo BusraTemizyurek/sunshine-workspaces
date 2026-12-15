@@ -1,9 +1,10 @@
 import { INIT_EVENT, INIT_OUTPUT_EVENT } from "@workspaces/contract";
 
 /**
- * Turns Copilot CLI session-log lines (events.jsonl, plus the service's
- * `workspaces.turn` markers) into normalized entries, grouped by turn, in file
- * order. Feed chunks incrementally with `push`; state is kept between calls.
+ * Turns agent session-log lines (Copilot CLI's events.jsonl or Claude Code's
+ * session .jsonl, plus the service's `workspaces.turn` markers) into normalized
+ * entries, grouped by turn, in file order. Feed chunks incrementally with
+ * `push`; state is kept between calls.
  */
 
 type EntryKind = "user" | "assistant" | "tool_call" | "tool_result" | "error" | "system";
@@ -231,6 +232,132 @@ const draftOf = (type: string, data: Json): Draft | undefined => {
   }
 };
 
+/** The text of a Claude content value: a string, or the text blocks of a block list. */
+const blockText = (v: unknown): string =>
+  typeof v === "string"
+    ? v
+    : Array.isArray(v)
+      ? v
+          .filter(isObj)
+          .map((b) => (b.type === "text" ? (str(b.text) ?? "") : ""))
+          .filter((t) => t !== "")
+          .join("\n")
+      : "";
+
+/**
+ * Maps one Claude Code session-log record (`user`/`assistant` with a `message`,
+ * or `system`) to entry drafts, one per content block. `undefined` when the line
+ * isn't a Claude record, so Copilot events take the other path.
+ */
+const claudeDrafts = (event: Json): Draft[] | undefined => {
+  if (event.type === "system" && typeof event.content === "string") {
+    const level = str(event.level);
+    return [
+      compact({
+        kind: level === "error" ? "error" : "system",
+        subtype: id(event.subtype) ?? "notice",
+        text: clip(event.content, MAX_TEXT).text,
+      }),
+    ];
+  }
+  const message = isObj(event.message) ? event.message : undefined;
+  if ((event.type !== "user" && event.type !== "assistant") || !message) {
+    return undefined;
+  }
+  // Prompts the CLI adds for itself (command caveats, local command output).
+  if (event.isMeta === true) {
+    return [];
+  }
+  const content = message.content;
+  if (event.type === "user") {
+    if (typeof content === "string") {
+      const c = clip(content, MAX_TEXT);
+      return [
+        compact({
+          kind: "user",
+          text: c.text,
+          truncated: c.truncated || undefined,
+        }),
+      ];
+    }
+    const blocks = Array.isArray(content) ? content.filter(isObj) : [];
+    const drafts: Draft[] = blocks
+      .filter((b) => b.type === "tool_result")
+      .map((b) => {
+        const c = clip(blockText(b.content), MAX_TEXT);
+        return compact({
+          kind: "tool_result",
+          text: c.text,
+          toolCallId: id(b.tool_use_id),
+          success: typeof b.is_error === "boolean" ? !b.is_error : undefined,
+          truncated: c.truncated || undefined,
+        });
+      });
+    const text = blockText(blocks.filter((b) => b.type === "text"));
+    if (!blank(text)) {
+      const c = clip(text, MAX_TEXT);
+      drafts.unshift(
+        compact({
+          kind: "user",
+          text: c.text,
+          truncated: c.truncated || undefined,
+        }),
+      );
+    }
+    return drafts;
+  }
+  const model = id(message.model);
+  if (event.isApiErrorMessage === true) {
+    return [
+      {
+        kind: "error",
+        text: clip(blockText(content) || "API error", MAX_TEXT).text,
+      },
+    ];
+  }
+  const drafts: Draft[] = [];
+  for (const b of Array.isArray(content) ? content.filter(isObj) : []) {
+    if (b.type === "text" && !blank(str(b.text))) {
+      const c = clip(str(b.text) ?? "", MAX_TEXT);
+      drafts.push(
+        compact({
+          kind: "assistant",
+          text: c.text,
+          model,
+          truncated: c.truncated || undefined,
+        }),
+      );
+    } else if (b.type === "thinking" && !blank(str(b.thinking))) {
+      const r = clip(str(b.thinking) ?? "", MAX_REASONING);
+      drafts.push(
+        compact({
+          kind: "assistant",
+          text: "",
+          reasoning: r.text,
+          model,
+          truncated: r.truncated || undefined,
+        }),
+      );
+    } else if (b.type === "tool_use") {
+      const raw = b.input;
+      const args =
+        raw === undefined
+          ? undefined
+          : clip(typeof raw === "string" ? raw : JSON.stringify(raw), MAX_ARGS);
+      drafts.push(
+        compact({
+          kind: "tool_call",
+          text: "",
+          toolCallId: id(b.id),
+          toolName: id(b.name),
+          args: args?.text,
+        }),
+      );
+    }
+  }
+  return drafts;
+};
+
 export const createNormalizer = () => {
   const turns: Turn[] = [];
   const seen = new Set<string>();
@@ -284,6 +411,31 @@ export const createNormalizer = () => {
           seq: 1,
         }),
       );
+      return;
+    }
+    const claude = claudeDrafts(event);
+    if (claude) {
+      // Claude records have a uuid instead of an id.
+      const uuid = str(event.uuid);
+      if (uuid !== undefined) {
+        if (seen.has(`claude:${uuid}`)) {
+          return;
+        }
+        seen.add(`claude:${uuid}`);
+      }
+      const turn = current();
+      for (const draft of claude) {
+        if (turn.entries.length >= MAX_ENTRIES) {
+          return;
+        }
+        turn.entries.push(
+          compact({
+            ...draft,
+            seq: turn.seq++,
+            ts: str(event.timestamp) ?? "",
+          }),
+        );
+      }
       return;
     }
     const data = isObj(event.data) ? event.data : {};

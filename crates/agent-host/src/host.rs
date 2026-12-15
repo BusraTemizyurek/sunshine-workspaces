@@ -366,6 +366,22 @@ fn owned_by(path: &Path, u: &RunAs) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.uid() == u.uid)
 }
 
+/// The Claude Code session-log records the service keeps: the conversation and
+/// its cost. The rest (request shapes and blobs, attachments, …) is the CLI's own
+/// bookkeeping, most of the log's bytes, and holds its system prompt.
+const CLAUDE_TYPES: [&str; 5] = ["user", "assistant", "system", "summary", "cost-state"];
+
+/// Whether a session-log line goes to the service.
+fn ships(agent: Agent, line: &str) -> bool {
+    match agent {
+        Agent::Copilot => true,
+        Agent::Claude => serde_json::from_str::<Value>(line)
+            .ok()
+            .and_then(|v| v.get("type")?.as_str().map(|t| CLAUDE_TYPES.contains(&t)))
+            .unwrap_or(false),
+    }
+}
+
 type Res<T> = Result<T, String>;
 
 async fn failure(what: &str, res: reqwest::Response) -> String {
@@ -900,13 +916,18 @@ impl AgentHost {
                 return Ok(());
             };
             let text = String::from_utf8_lossy(&buf[..end]);
-            let lines: Vec<&str> = text.split('\n').filter(|l| !l.trim().is_empty()).collect();
-            let body = json!({"offset": offset, "lines": lines}).to_string();
-            let res = self
-                .send(reqwest::Method::POST, "/events", Some(body))
-                .await?;
-            if !res.status().is_success() {
-                return Err(failure("events", res).await);
+            let lines: Vec<&str> = text
+                .split('\n')
+                .filter(|l| !l.trim().is_empty() && ships(self.0.opts.agent, l))
+                .collect();
+            if !lines.is_empty() {
+                let body = json!({"offset": offset, "lines": lines}).to_string();
+                let res = self
+                    .send(reqwest::Method::POST, "/events", Some(body))
+                    .await?;
+                if !res.status().is_success() {
+                    return Err(failure("events", res).await);
+                }
             }
             offset += end as u64 + 1;
             self.write_state(&self.0.offset_file, &offset.to_string());

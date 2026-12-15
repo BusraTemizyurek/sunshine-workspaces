@@ -17,7 +17,7 @@ Pages: workspace list (search, state filter, create, polling) and workspace deta
 - `components/` — React components, one per file, kebab-case names.
 - `hooks/` — custom hooks (`use-*.ts`).
 - `lib/` — pure helpers and their tests (formatting, routing, lifecycle timeline layout).
-- `lib/transcript/` — the transcript pipeline as pure functions: `normalize.ts` turns session-log lines into per-turn entries (allowlisted event types, file order, dedup by event id, sub-agent parents); `view-model.ts` builds chat items (turns, tool groups, nested sub-agents, closing errors, live line). The page feeds one long-lived normalizer incrementally, rebuilds the view each poll and repaints only when its signature changes.
+- `lib/transcript/` — the transcript pipeline as pure functions: `normalize.ts` turns session-log lines (Copilot events or Claude Code records) into per-turn entries (allowlisted event types, file order, dedup by event id or Claude record uuid, sub-agent parents); `view-model.ts` builds chat items (turns, tool groups, nested sub-agents, closing errors, live line). The page feeds one long-lived normalizer incrementally, rebuilds the view each poll and repaints only when its signature changes.
 - `styles/` — the CSS file with design tokens.
 
 ## Boundaries

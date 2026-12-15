@@ -96,7 +96,8 @@ Boxes call `/internal/v1/namespaces/{ns}/workspaces/{key}/…` with
   is already running it is returned again, so there is at most one running
   message per workspace.
 - `POST events` with `{offset, lines[]}` appends new complete lines of
-  Copilot's `events.jsonl` (`offset` is the box's byte offset, informational).
+  the agent's session log (Copilot's `events.jsonl`, or Claude Code's session
+  records; `offset` is the box's byte offset, informational).
   Each line is redacted before it is stored: `hook.*`, `session.binary_asset`
   and `system.message` are dropped; opaque keys (`encryptedContent`,
   `reasoningOpaque`, `signature`, …) are stripped; GitHub tokens, JWTs,
