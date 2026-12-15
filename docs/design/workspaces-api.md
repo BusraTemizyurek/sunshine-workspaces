@@ -44,7 +44,7 @@ Namespaces are declared in the server config file, not created over the API
 (see `crates/server/README.md`). Each declares its box settings inline (box type
 plus that type's settings, e.g. a Docker image), a `defaultTtl` and labels. With
 no config file the server runs a single `default` namespace. The API only reads
-them. Who may call which namespace is decided by the auth layer (planned).
+them. Who may call which namespace is not decided yet; [auth.md](auth.md) covers authentication only.
 
 #### `GET /namespaces/{ns}`
 
