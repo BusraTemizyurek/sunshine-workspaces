@@ -743,4 +743,5 @@ async fn serves_the_openapi_document_and_docs() {
     let docs = get(&app, "/api/v1/docs").await;
     assert_eq!(docs.status, 200);
     assert!(docs.body.contains("/api/v1/openapi.json"));
+    assert!(docs.body.contains("@scalar/api-reference@"));
 }

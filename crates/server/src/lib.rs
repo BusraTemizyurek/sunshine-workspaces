@@ -386,7 +386,7 @@ async fn session(
 /// The OpenAPI 3.1 document for the public API, generated from `@workspaces/contract`.
 pub const OPENAPI: &str = include_str!("../../../packages/contract/openapi.json");
 
-/// Scalar's API reference, loaded from its CDN, pointed at the spec.
+/// Scalar's API reference, a pinned version from its CDN, pointed at the spec.
 const DOCS_HTML: &str = r#"<!doctype html>
 <html>
   <head>
@@ -396,7 +396,7 @@ const DOCS_HTML: &str = r#"<!doctype html>
   </head>
   <body>
     <script id="api-reference" data-url="/api/v1/openapi.json"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.88.1"></script>
   </body>
 </html>
 "#;

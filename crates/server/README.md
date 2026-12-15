@@ -6,7 +6,7 @@ Run with `pnpm server` (`cargo run -p ws-server --bin workspaces-server`). The r
 
 ## OpenAPI
 
-`GET /api/v1/openapi.json` serves `packages/contract/openapi.json`, embedded at compile time; `GET /api/v1/docs` is a Scalar reference page for it (the Scalar script loads from jsDelivr, so the page needs internet; the spec does not). Public routes are registered from `public_route_table()`, and a test asserts it matches the spec's paths and methods exactly. When adding or changing a public route, update the route table in `packages/contract/src/openapi.ts` and rebuild the contract. The internal API (`/internal/v1`, box-token auth) is deliberately not in the spec.
+`GET /api/v1/openapi.json` serves `packages/contract/openapi.json`, embedded at compile time; `GET /api/v1/docs` is a Scalar reference page for it (Scalar `@scalar/api-reference` pinned to 1.88.1, loaded from jsDelivr, so the page needs internet; the spec does not). The web UI header links to it. Public routes are registered from `public_route_table()`, and a test asserts it matches the spec's paths and methods exactly. When adding or changing a public route, update the route table in `packages/contract/src/openapi.ts` and rebuild the contract. The internal API (`/internal/v1`, box-token auth) is deliberately not in the spec.
 
 ## Config
 
