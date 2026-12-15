@@ -511,6 +511,8 @@ export const NamespaceMetrics = z.object({
     metered: z.number().int(),
     aic: z.number(),
     premiumRequests: z.number(),
+    /** Claude Code: the sum of the messages' `costUsd`; absent when none has one. */
+    costUsd: z.number().optional(),
     tokens: TokenCounts,
     cacheHitRate: z.number().nullable(),
     llmCalls: z.number().int(),
@@ -526,6 +528,8 @@ export const NamespaceMetrics = z.object({
     aic: Distribution,
     tokens: Distribution,
     messages: Distribution,
+    /** Over workspaces with a `costUsd`; present with `totals.costUsd`. */
+    costUsd: Distribution.optional(),
   }),
   /** One entry per UTC day, oldest first, zero-filled. */
   daily: z.array(
@@ -536,6 +540,8 @@ export const NamespaceMetrics = z.object({
       aic: z.number(),
       tokens: z.number(),
       failed: z.number().int(),
+      /** Present with `totals.costUsd`. */
+      costUsd: z.number().optional(),
     }),
   ),
   byModel: z.array(ModelUsage),
@@ -549,6 +555,8 @@ export const NamespaceMetrics = z.object({
       failed: z.number().int(),
       aic: z.number(),
       tokens: z.number(),
+      /** Present when the workspace's messages have a `costUsd`. */
+      costUsd: z.number().optional(),
       lastMessageAt: z.string(),
     }),
   ),

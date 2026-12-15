@@ -21,7 +21,9 @@ use ws_store::{Backend, Op, StoreError};
 
 use crate::jsutil::locale_cmp;
 use crate::time::parse_f;
-use crate::types::{Message, MessageStatus, ModelUsage, TokenCounts, ToolUsage, WorkspaceState};
+use crate::types::{
+    Message, MessageStatus, MessageUsage, ModelUsage, TokenCounts, ToolUsage, WorkspaceState,
+};
 use crate::usage::{merge_models, merge_tools};
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -39,6 +41,11 @@ pub struct DayBucket {
     pub tool_failures: f64,
     pub errors: f64,
     pub active_ms: f64,
+    /// Claude Code: the sum of `costUsd`, over `costed` messages.
+    #[serde(default)]
+    pub cost_usd: f64,
+    #[serde(default)]
+    pub costed: f64,
     /// Merged by name, not capped.
     pub models: Vec<ModelUsage>,
     pub tools: Vec<ToolUsage>,
@@ -52,6 +59,11 @@ pub struct WorkspaceDay {
     pub metered: f64,
     pub nano_aiu: f64,
     pub tokens: f64,
+    /// Claude Code: the sum of `costUsd`, over `costed` messages.
+    #[serde(default)]
+    pub cost_usd: f64,
+    #[serde(default)]
+    pub costed: f64,
     pub last_message_at: String,
 }
 
@@ -100,6 +112,18 @@ pub(crate) fn from_json<T: for<'de> Deserialize<'de>>(
     serde_json::from_value(v).map_err(|e| StoreError::Other(format!("bad record: {e}")))
 }
 
+fn cost_of(u: Option<&MessageUsage>) -> f64 {
+    u.and_then(|u| u.cost_usd).unwrap_or(0.0)
+}
+
+fn costed(u: Option<&MessageUsage>) -> f64 {
+    if u.is_some_and(|u| u.cost_usd.is_some()) {
+        1.0
+    } else {
+        0.0
+    }
+}
+
 fn add_to_day(d: DayBucket, m: &Message) -> DayBucket {
     let u = m.usage.as_ref();
     let active = match (&m.started_at, &m.finished_at) {
@@ -129,6 +153,8 @@ fn add_to_day(d: DayBucket, m: &Message) -> DayBucket {
         tool_failures: d.tool_failures + u.map_or(0.0, |u| u.tool_failures),
         errors: d.errors + u.map_or(0.0, |u| u.errors),
         active_ms: d.active_ms + if active.is_nan() { 0.0 } else { active },
+        cost_usd: d.cost_usd + cost_of(u),
+        costed: d.costed + costed(u),
         models: match u {
             Some(u) => merge_models([d.models, u.models.clone()].concat(), usize::MAX),
             None => d.models,
@@ -154,6 +180,8 @@ fn add_to_workspace_day(w: Option<WorkspaceDay>, m: &Message) -> WorkspaceDay {
         metered: w.metered + if u.is_some() { 1.0 } else { 0.0 },
         nano_aiu: w.nano_aiu + u.map_or(0.0, |u| u.nano_aiu),
         tokens: w.tokens + u.map_or(0.0, |u| u.tokens.input + u.tokens.output),
+        cost_usd: w.cost_usd + cost_of(u),
+        costed: w.costed + costed(u),
         last_message_at: if w.last_message_at > m.created_at {
             w.last_message_at
         } else {

@@ -61,8 +61,14 @@ built from them instead:
 
 `aic`, `nanoAiu` and `premiumRequests` are 0. The workspace metrics add
 `totals.costUsd` (the sum of `costUsd`) when any message has one, and the
-Metrics tab then shows cost in USD instead of AI credits. Namespace metrics
-and the telemetry export still count AI credits only. A message whose agent reported no events (e.g. `WORKSPACES_AGENT_CMD`)
+Metrics tab then shows cost in USD instead of AI credits. The namespace
+rollups keep the sum and count of `costUsd` per day and per workspace (rows
+written before have 0), so namespace metrics add `totals.costUsd`,
+`perWorkspace.costUsd`, `daily[].costUsd` and `byWorkspace[].costUsd` when
+any message in range has one, and the namespace pages then show USD too. The
+telemetry export counts it as `workspaces.cost` (below).
+
+A message whose agent reported no events (e.g. `WORKSPACES_AGENT_CMD`)
 has no `usage`; the UI shows `—`, never 0.
 
 **Latency histogram.** Buckets with upper bounds 250, 500, 1000, 2000, 3000,
@@ -169,7 +175,13 @@ observer errors are swallowed.
   (failed when `success` is false or the exit code is non-zero), and
   `invoke_agent <name>` per sub-agent, with its tools and model calls nested
   under it by `parentToolCallId`. Attributes follow the GenAI conventions
-  (`gen_ai.request.model`, `gen_ai.usage.*`, `gen_ai.tool.name`).
+  (`gen_ai.request.model`, `gen_ai.usage.*`, `gen_ai.tool.name`). For Claude
+  Code records: `chat <model>` per API response (`message.id`), from the
+  previous record (the records carry no duration) to its last record;
+  `execute_tool <name>` from `tool_use` to its `tool_result` (failed on
+  `is_error`); `invoke_agent <type>` for `Task`/`Agent` tool calls, not
+  nested (sub-agent records live in separate files). A message with a cost
+  gets `workspaces.message.cost_usd`.
 - `box.create`, `box.hibernate`, `box.resume`: a root span per box
   operation, with trigger and outcome.
 
@@ -182,6 +194,7 @@ observer errors are swallowed.
 | `workspaces.message.queue.duration` | histogram (s) | |
 | `gen_ai.client.token.usage` | counter | `gen_ai.request.model`, `gen_ai.token.type` (input, output, cache_read) |
 | `workspaces.ai_credits` | counter | `gen_ai.request.model` |
+| `workspaces.cost` | counter (USD) | (Claude Code's API-list-price cost per message; not per model) |
 | `workspaces.tool.calls` | counter | `gen_ai.tool.name`, `outcome` |
 | `workspaces.box.operation.duration` | histogram (s) | `workspaces.box.operation` (create = cold start, hibernate, resume), `workspaces.box.trigger`, `outcome` |
 

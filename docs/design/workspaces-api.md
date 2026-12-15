@@ -354,16 +354,17 @@ namespace isn't declared.
     workspaces: number;   // with a message in range
     messages; done; failed; metered: number;
     aic; premiumRequests: number;
+    costUsd?: number;     // Claude Code: sum of costUsd; the costUsd fields are absent when no message has one
     tokens: TokenCounts; cacheHitRate: number | null;
     llmCalls; toolCalls; toolFailures; errors: number;
     activeMs: number;
     successRate: number | null;  // done / (done + failed)
   };
-  perWorkspace: { aic; tokens; messages: Distribution };  // { count, avg, p50, p95, max }, metered workspaces only
-  daily: { date: string; messages; workspaces; aic; tokens; failed: number }[];  // oldest first, zero-filled
+  perWorkspace: { aic; tokens; messages: Distribution; costUsd?: Distribution };  // { count, avg, p50, p95, max }, metered workspaces only
+  daily: { date: string; messages; workspaces; aic; tokens; failed: number; costUsd?: number }[];  // oldest first, zero-filled
   byModel: ModelUsage[];  // merged, ≤ 8
   byTool: ToolUsage[];    // merged, ≤ 32
-  byWorkspace: { key; state; messages; failed; aic; tokens; lastMessageAt }[]; // by AIC, ≤ 200
+  byWorkspace: { key; state; messages; failed; aic; tokens; costUsd?; lastMessageAt }[]; // by AIC, then costUsd, ≤ 200
   errors: { key; messageId; at; error }[];  // failed messages, newest first, ≤ 20
 }
 ```

@@ -10,7 +10,7 @@ use crate::jsutil::locale_cmp;
 use crate::store::Store;
 use crate::time::iso;
 use crate::types::WorkspaceState;
-use crate::usage::{merge_models, merge_tools, round4};
+use crate::usage::{merge_models, merge_tools, round4, round_usd};
 use crate::CoreResult;
 
 const DAY_MS: i64 = 86_400_000;
@@ -51,6 +51,8 @@ struct PerKey {
     metered: f64,
     nano_aiu: f64,
     tokens: f64,
+    cost_usd: f64,
+    costed: f64,
     last_message_at: String,
 }
 
@@ -96,6 +98,8 @@ pub async fn namespace_metrics(store: &Store, ns: &str, days: i64, now: i64) -> 
         sum.tool_failures += d.tool_failures;
         sum.errors += d.errors;
         sum.active_ms += d.active_ms;
+        sum.cost_usd += d.cost_usd;
+        sum.costed += d.costed;
         sum.models.extend(d.models.iter().cloned());
         sum.tools.extend(d.tools.iter().cloned());
     }
@@ -112,6 +116,8 @@ pub async fn namespace_metrics(store: &Store, ns: &str, days: i64, now: i64) -> 
                 w.metered += d.metered;
                 w.nano_aiu += d.nano_aiu;
                 w.tokens += d.tokens;
+                w.cost_usd += d.cost_usd;
+                w.costed += d.costed;
                 if locale_cmp(&d.last_message_at, &w.last_message_at).is_gt() {
                     w.last_message_at = d.last_message_at.clone();
                 }
@@ -125,6 +131,8 @@ pub async fn namespace_metrics(store: &Store, ns: &str, days: i64, now: i64) -> 
                         metered: d.metered,
                         nano_aiu: d.nano_aiu,
                         tokens: d.tokens,
+                        cost_usd: d.cost_usd,
+                        costed: d.costed,
                         last_message_at: d.last_message_at.clone(),
                     },
                 );
@@ -146,10 +154,11 @@ pub async fn namespace_metrics(store: &Store, ns: &str, days: i64, now: i64) -> 
         failed: f64,
         aic: f64,
         tokens: f64,
+        cost_usd: Option<f64>,
         last_message_at: String,
     }
     let mut by_workspace = vec![];
-    let (mut p_aic, mut p_tokens, mut p_messages) = (vec![], vec![], vec![]);
+    let (mut p_aic, mut p_tokens, mut p_messages, mut p_cost) = (vec![], vec![], vec![], vec![]);
     for (key, workspace) in &live {
         let w = &per_key[key];
         let row = Row {
@@ -159,8 +168,12 @@ pub async fn namespace_metrics(store: &Store, ns: &str, days: i64, now: i64) -> 
             failed: w.failed,
             aic: round4(w.nano_aiu / 1e9),
             tokens: w.tokens,
+            cost_usd: (w.costed != 0.0).then(|| round_usd(w.cost_usd)),
             last_message_at: w.last_message_at.clone(),
         };
+        if let Some(c) = row.cost_usd {
+            p_cost.push(c);
+        }
         if w.metered != 0.0 {
             p_aic.push(row.aic);
             p_tokens.push(row.tokens);
@@ -173,6 +186,12 @@ pub async fn namespace_metrics(store: &Store, ns: &str, days: i64, now: i64) -> 
             .partial_cmp(&a.aic)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then(
+                b.cost_usd
+                    .unwrap_or(0.0)
+                    .partial_cmp(&a.cost_usd.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(
                 b.messages
                     .partial_cmp(&a.messages)
                     .unwrap_or(std::cmp::Ordering::Equal),
@@ -181,6 +200,8 @@ pub async fn namespace_metrics(store: &Store, ns: &str, days: i64, now: i64) -> 
     });
     by_workspace.truncate(MAX_WORKSPACES);
 
+    // Claude Code namespaces report USD cost; the fields are absent otherwise.
+    let usd = sum.costed != 0.0;
     let finished = sum.done + sum.failed;
     let from_iso = iso(from);
     let daily: Vec<Value> = dates
@@ -188,17 +209,21 @@ pub async fn namespace_metrics(store: &Store, ns: &str, days: i64, now: i64) -> 
         .enumerate()
         .map(|(i, date)| {
             let d = agg.days[i].as_ref();
-            json!({
+            let mut day = json!({
                 "date": date,
                 "messages": d.map_or(0.0, |d| d.messages),
                 "workspaces": day_keys.get(date).copied().unwrap_or(0.0),
                 "aic": round4(d.map_or(0.0, |d| d.nano_aiu) / 1e9),
                 "tokens": d.map_or(0.0, |d| d.tokens.input + d.tokens.output),
                 "failed": d.map_or(0.0, |d| d.failed),
-            })
+            });
+            if usd {
+                day["costUsd"] = json!(round_usd(d.map_or(0.0, |d| d.cost_usd)));
+            }
+            day
         })
         .collect();
-    Ok(json!({
+    let mut out = json!({
         "range": { "from": from_iso, "to": iso(now), "days": days },
         "workspaces": states,
         "totals": {
@@ -226,20 +251,31 @@ pub async fn namespace_metrics(store: &Store, ns: &str, days: i64, now: i64) -> 
         "daily": daily,
         "byModel": merge_models(sum.models, 8),
         "byTool": merge_tools(sum.tools, 32),
-        "byWorkspace": by_workspace.iter().map(|r| json!({
-            "key": r.key,
-            "state": r.state,
-            "messages": r.messages,
-            "failed": r.failed,
-            "aic": r.aic,
-            "tokens": r.tokens,
-            "lastMessageAt": r.last_message_at,
-        })).collect::<Vec<_>>(),
+        "byWorkspace": by_workspace.iter().map(|r| {
+            let mut w = json!({
+                "key": r.key,
+                "state": r.state,
+                "messages": r.messages,
+                "failed": r.failed,
+                "aic": r.aic,
+                "tokens": r.tokens,
+                "lastMessageAt": r.last_message_at,
+            });
+            if let Some(c) = r.cost_usd {
+                w["costUsd"] = json!(c);
+            }
+            w
+        }).collect::<Vec<_>>(),
         "errors": agg.errors.iter().filter(|e| e.created_at >= from_iso).map(|e| json!({
             "key": e.key,
             "messageId": e.message_id,
             "at": e.at,
             "error": e.error,
         })).collect::<Vec<_>>(),
-    }))
+    });
+    if usd {
+        out["totals"]["costUsd"] = json!(round_usd(sum.cost_usd));
+        out["perWorkspace"]["costUsd"] = distribution(&p_cost);
+    }
+    Ok(out)
 }

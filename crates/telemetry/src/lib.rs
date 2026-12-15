@@ -101,6 +101,7 @@ struct Instruments {
     queue_duration: Histogram<f64>,
     token_usage: Counter<f64>,
     credits: Counter<f64>,
+    cost: Counter<f64>,
     tool_calls: Counter<u64>,
     box_duration: Histogram<f64>,
 }
@@ -170,6 +171,13 @@ pub fn start_telemetry(o: TelemetryOptions) -> Result<Telemetry, String> {
         credits: meter
             .f64_counter("workspaces.ai_credits")
             .with_description("AI credits (AIC) reported by Copilot, by model.")
+            .build(),
+        cost: meter
+            .f64_counter("workspaces.cost")
+            .with_description(
+                "API-list-price cost reported by Claude Code (not what a subscription bills).",
+            )
+            .with_unit("USD")
             .build(),
         tool_calls: meter
             .u64_counter("workspaces.tool.calls")
@@ -322,6 +330,9 @@ impl Inner {
             ] {
                 attrs.push(KeyValue::new(k, num(v)));
             }
+            if let Some(c) = u.cost_usd {
+                attrs.push(KeyValue::new("workspaces.message.cost_usd", num(c)));
+            }
         }
         let ok = m.status == MessageStatus::Done;
         let root = self.start(
@@ -366,6 +377,9 @@ impl Inner {
         ins.message_count.add(1, &a);
         if let (Some(f), Some(c)) = (finished, created) {
             ins.message_duration.record((f - c) / 1000.0, &a);
+        }
+        if let Some(c) = m.usage.as_ref().and_then(|u| u.cost_usd) {
+            ins.cost.add(c, &ws());
         }
         for mu in m.usage.iter().flat_map(|u| &u.models) {
             let base = || {

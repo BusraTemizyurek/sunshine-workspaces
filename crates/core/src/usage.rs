@@ -162,7 +162,7 @@ const CLAUDE_SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
 
 /// Whether `e` is a Claude Code session record (`user`/`assistant` with a
 /// `message`, or `cost-state`) rather than a Copilot event.
-fn is_claude(e: &SessionEvent) -> bool {
+pub(crate) fn is_claude(e: &SessionEvent) -> bool {
     match event_type(e) {
         "user" | "assistant" => e.get("message").is_some_and(Value::is_object),
         "cost-state" => true,

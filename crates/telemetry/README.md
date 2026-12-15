@@ -4,7 +4,7 @@
 
 It returns:
 
-- `observer`: a core `Observer` that turns finished messages into a `message` trace (`queue`, `run`, and model, tool and sub-agent spans from `build_spans`) and box operations into `box.<kind>` spans, and records the metrics.
+- `observer`: a core `Observer` that turns finished messages into a `message` trace (`queue`, `run`, and model, tool and sub-agent spans from `build_spans`, for Copilot events or Claude Code records) and box operations into `box.<kind>` spans, and records the metrics.
 - `trace_request`: runs one HTTP request in a server span.
 - `trace_core`: runs one core call in a `core.<group>.<fn>` span (the server applies it per handler).
 - `log(level, msg, attrs)`: JSON lines with the active `trace_id`.
