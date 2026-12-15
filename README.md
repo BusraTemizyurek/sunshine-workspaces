@@ -3,3 +3,68 @@
 Durable AI workspaces: a box plus an AI session, driven by GitHub, ADO, MCP and other sources.
 
 See [docs/design](docs/design) for the architecture.
+
+## Self-hosting
+
+CI publishes two images to GHCR (`linux/amd64` and `linux/arm64`):
+
+- `ghcr.io/altinokdarici/workspaces-server`: the Workspaces Service, a static binary with the web UI embedded, `FROM scratch`.
+- `ghcr.io/altinokdarici/workspaces-box`: the default box image (Node, git, `gh`, `az`, Copilot CLI, agent host).
+
+Tags: `main` and `sha-<short>` from the main branch; `X.Y.Z`, `X.Y` and `latest` from release tags `vX.Y.Z`. Each release also attaches static `workspaces-server` and `agent-host` binaries for `linux-amd64` and `linux-arm64` with a `SHA256SUMS` file.
+
+Versioning: releases are 0.x. Until 1.0, a minor version (`0.1` → `0.2`) may contain breaking changes (API, config, store); patch versions don't. Pin `X.Y` or `X.Y.Z` rather than `latest`.
+
+### Run the server with Docker boxes
+
+Create `config/workspaces.config.json` with a namespace using the published box image:
+
+```json
+{
+  "namespaces": {
+    "default": {
+      "box": { "type": "docker", "image": "ghcr.io/altinokdarici/workspaces-box:0.1" }
+    }
+  }
+}
+```
+
+Then:
+
+```sh
+docker run -d --name workspaces -p 8080:8080 \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v workspaces-data:/data \
+  -v "$PWD/config:/config:ro" \
+  -e WORKSPACES_CONFIG=/config/workspaces.config.json \
+  -e WORKSPACES_INTERNAL_URL=http://host.docker.internal:8080 \
+  -e COPILOT_GITHUB_TOKEN \
+  ghcr.io/altinokdarici/workspaces-server:0.1
+```
+
+- The server starts boxes as sibling containers through the mounted Docker socket. **Access to the Docker socket is root-equivalent on the host**: run this only on a machine you trust the service (and its API callers) with.
+- Boxes reach the service at `WORKSPACES_INTERNAL_URL`; they get `host.docker.internal` mapped to the host, so it works with the port published on the host. Put the API behind your own auth/TLS before exposing it.
+- State (SQLite and session logs) lives in the `/data` volume. All settings: [crates/server/README.md](crates/server/README.md).
+
+### Custom box image
+
+Extend the default image:
+
+```Dockerfile
+FROM ghcr.io/altinokdarici/workspaces-box:0.1
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+```
+
+Or add the agent host to any Linux image (it is static, so no libc needed; Copilot CLI must be on `PATH` for real turns):
+
+```Dockerfile
+FROM ubuntu:24.04
+ADD --chmod=755 https://github.com/altinokdarici/sunshine-workspaces/releases/download/v0.1.0/agent-host-linux-amd64 /opt/workspaces/agent-host
+CMD ["/opt/workspaces/agent-host"]
+```
+
+Check the download against the release's `SHA256SUMS` (or use `ADD --checksum=sha256:…`).
+
+### Azure (ACA sandboxes)
+
+Namespaces with `box.type: "aca-sandbox"` can't pull from GHCR directly: import the box image (`linux/amd64`, by digest, e.g. `ghcr.io/altinokdarici/workspaces-box@sha256:…`) into the sandbox group as a disk image first. See [crates/box-aca/README.md](crates/box-aca/README.md).

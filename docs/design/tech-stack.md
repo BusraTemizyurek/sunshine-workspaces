@@ -15,4 +15,5 @@ and React for the web UI. The wire contract is the zod schemas in
 | Agent Host | Static Rust binary (musl) polling the internal API; a Copilot CLI extension is planned |
 | Web UI | React + Rsbuild, embedded in and served by the service binary |
 | Local run | `pnpm build && ./target/x86_64-unknown-linux-musl/release/workspaces-server` (single static binary with the web UI embedded; `images/server` ships it FROM scratch) |
+| Distribution | GHCR images `workspaces-server` and `workspaces-box` (`linux/amd64`, `linux/arm64`) from `.github/workflows/publish.yml`: `main`/`sha-<short>` on main, `X.Y.Z`/`X.Y`/`latest` on `vX.Y.Z` tags, plus static binaries on GitHub Releases. 0.x versioning: minors may break |
 | Repo | cargo workspace (`crates/`) plus pnpm workspace (web, contract) |

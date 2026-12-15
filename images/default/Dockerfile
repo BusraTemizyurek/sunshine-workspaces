@@ -1,5 +1,6 @@
 # Default box image: Copilot CLI, git, GitHub CLI (`gh`), Azure CLI (`az`) plus the Workspaces agent host.
-# Build with `pnpm image:build` (the context holds the static musl `agent-host` binary).
+# Build with `pnpm image:build` (the context holds the static musl `<arch>/agent-host` binary,
+# picked by TARGETARCH; CI builds amd64 and arm64).
 # Node stays: Copilot CLI runs on it.
 FROM node:24-slim
 
@@ -42,5 +43,6 @@ ENV COPILOT_HOME=/work/.copilot \
   REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 
 WORKDIR /work
-COPY --chmod=755 agent-host /opt/workspaces/agent-host
+ARG TARGETARCH
+COPY --chmod=755 ${TARGETARCH}/agent-host /opt/workspaces/agent-host
 CMD ["/opt/workspaces/agent-host"]
