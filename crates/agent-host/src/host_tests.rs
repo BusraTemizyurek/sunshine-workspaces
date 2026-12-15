@@ -1033,3 +1033,76 @@ fn keeps_the_claude_token_out_of_the_inherited_env() {
     );
     assert!(opts.base_env.iter().all(|(k, _)| k != CLAUDE_TOKEN_ENV));
 }
+
+#[tokio::test]
+async fn runs_init_as_the_agent_user_with_its_home() {
+    // SAFETY: plain syscalls.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let dir = scratch("init-user-passwd");
+    let passwd = dir.join("passwd");
+    std::fs::write(
+        &passwd,
+        format!(
+            "agent:x:{uid}:{gid}::{}:/bin/sh\n",
+            dir.join("home").display()
+        ),
+    )
+    .unwrap();
+    let s = setup(
+        "init-user",
+        vec![
+            init_claim("echo \"$(id -u) $HOME $USER $LOGNAME\"; touch x"),
+            ok(json!({})),
+            ok(json!({})),
+        ],
+        None,
+        Extra {
+            agent_user: Some(AGENT_USER),
+            passwd_file: Some(passwd),
+            ..Default::default()
+        },
+    )
+    .await;
+    s.host.init().await;
+    let output: String = s
+        .svc
+        .calls()
+        .iter()
+        .filter(|c| c.url.ends_with("/init/output"))
+        .map(|c| {
+            serde_json::from_str::<Value>(&c.body).unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        output,
+        format!("{uid} {} agent agent\n", dir.join("home").display())
+    );
+    assert!(s.home.join("x").exists());
+    assert_eq!(s.svc.result(), json!({}));
+}
+
+#[tokio::test]
+async fn fails_init_when_the_agent_user_does_not_exist() {
+    let passwd = scratch("init-no-user-passwd").join("passwd");
+    std::fs::write(&passwd, "root:x:0:0:root:/root:/bin/sh\n").unwrap();
+    let s = setup(
+        "init-no-user",
+        vec![init_claim("touch x"), ok(json!({}))],
+        None,
+        Extra {
+            agent_user: Some(AGENT_USER),
+            passwd_file: Some(passwd),
+            ..Default::default()
+        },
+    )
+    .await;
+    s.host.init().await;
+    assert!(!s.home.join("x").exists());
+    assert_eq!(
+        s.svc.result(),
+        json!({"error": "agent user 'agent' does not exist in the box"})
+    );
+}

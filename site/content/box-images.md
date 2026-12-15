@@ -60,14 +60,14 @@ CMD ["/opt/workspaces/agent-host"]
 
 Requirements for a custom image:
 
-- **An `agent` user** in `/etc/passwd`. The host runs as root and runs every turn as `agent`; without the user every turn fails rather than running the agent as root.
+- **An `agent` user** in `/etc/passwd`. The host runs as root and runs every turn and the namespace's `init` as `agent`; without the user they fail rather than running as root. Install toolchains that `init` or the agent extend (rustup, pnpm, …) into the agent's home or a dir it owns; world-writable shared dirs aren't needed.
 - **The agent CLI on `PATH`**: `copilot` for Copilot namespaces, `claude` for Claude namespaces.
 - `git` (and `gh`, if you use GitHub App tokens and want `gh` to pick them up).
 - Verify the download against `SHA256SUMS`, or use `ADD --checksum=sha256:…`.
 
 ## Install at box start instead
 
-A namespace's `init` command runs once in each new box before the first turn. It is simpler than a custom image for small additions, but runs for every new box:
+A namespace's `init` command runs once in each new box before the first turn, in `/work`, as the `agent` user with its `HOME` (like a turn), so what it installs into `~` and creates in `/work` is the agent's. Before it runs, `/work` holds only what the image put there (e.g. `.copilot`), already given to `agent`. It is simpler than a custom image for small additions, but runs for every new box:
 
 ```json
 {

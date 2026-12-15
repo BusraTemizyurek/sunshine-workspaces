@@ -112,10 +112,22 @@ Names match `^[a-z0-9][a-z0-9-]{0,62}$`, and at least one namespace is required.
 | `defaultTtl`        | `P14D`                | TTL for workspaces created without one. ISO 8601 duration or shorthand `7d`, `12h`, `30m`, `45s`.                    |
 | `idleTimeout`       | `PT15M`               | Hibernate a ready workspace after this long without activity. Same formats; `0` or `"never"` disables it.            |
 | `labels`            | `{}`                  | String labels shown on the namespace.                                                                                |
-| `init`              | unset                 | Shell command run once in each new box, in `/work`, before the first turn. Messages wait for it; 15-minute timeout.  |
+| `init`              | unset                 | Shell command run once in each new box as the `agent` user; see [init command](#init-command).                       |
 | `copilot.githubApp` | unset                 | Per-message GitHub App tokens; see [below](#github-app-tokens).                                                      |
 
 A `claude` agent can take its own token instead of the server's `CLAUDE_CODE_OAUTH_TOKEN`: `"agent": {"type": "claude", "token": {"file": "/run/secrets/claude-token"}}` (or `{"env": "VAR"}`). It is read once at startup. Either token is handed to a box only for a running message, never stored in its env or container settings, and the agent gets it on a pipe, never in its env.
+
+### Init command
+
+`init` runs with `sh -c` in `/work` as the same non-root `agent` user, `HOME`, env and secrets as a Copilot turn (never the box token or a Claude token; with a GitHub App, the same askpass and credential helper). Tools it installs into `~` (`cargo`, `npm`, `pnpm`, git config) land in the agent's home, and files it creates in `/work` are the agent's, so turns can use them. Before it runs, `/work` holds only what the image put there (empty for the default image; it may hold `.copilot` or `.claude-config`), and it is all given to the agent user, so `git clone <url> .` works. If it fails or runs past 15 minutes, every message fails with `init failed: …`.
+
+Messages sent while init runs wait for it:
+
+```sh
+curl -s -X POST "http://localhost:8080/api/v1/namespaces/default/workspaces/pr-42/messages" \
+  -H 'content-type: application/json' \
+  -d '{"text": "Run the tests and fix what fails."}'
+```
 
 ### Box types
 

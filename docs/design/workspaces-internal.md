@@ -154,7 +154,7 @@ messages and the agent fetches it.
 - The agent host calls `GET init` at startup, before polling messages. The
   claim moves it to `running` (etag CAS) and appends `{type:"workspaces.init",
   ts, data:{command}}` to the session log. The host runs `sh -c <command>` in
-  its work dir (`/work`), stderr merged into stdout, streams the output to
+  its work dir (`/work`) as the turns' user, stderr merged into stdout, streams the output to
   `POST init/output` and posts `init/result`: `{}` on exit 0, otherwise
   `{error: "exit N" | "timed out after 900s", logTail}` (last 4000 chars).
 - `/work` is also where Copilot runs, so clone into `.` and Copilot picks up
@@ -162,11 +162,27 @@ messages and the agent fetches it.
   repos, put the main one in `.` and the others in subfolders or `../`. The
   host writes nothing to `/work` before the command (its state dir is
   `/work/.ws`, written after), so `git clone <url> .` works.
+- User: init runs exactly like a turn: as the image's non-root `agent` user
+  (same uid/gid, no supplementary groups, the user's `HOME`, `USER` and
+  `LOGNAME`), with the same env, cwd `/work`. So caches and config it writes
+  (`~/.cargo`, `~/.npm`, pnpm store, `~/.gitconfig`) are the agent's, files it
+  creates in `/work` are the agent's, and later turns don't hit git's "dubious
+  ownership". Before the command the host gives `/work` and, if it already
+  exists, the agent's config dir (`COPILOT_HOME`/`CLAUDE_CONFIG_DIR`, e.g.
+  `/work/.copilot` from the image) to the user, recursively, without creating
+  anything. What is in `/work` before init is only what the image put there;
+  on a fresh default image it is empty. A box without the user fails init
+  (`agent user 'agent' does not exist in the box`) rather than running it as
+  root.
 - Credentials: with `copilot.githubApp`, the host fetches `GET
   init/github-token` and lays out the same askpass/credential-helper/`gh` shim
-  as for a turn, in a dir outside `/work`, refreshed while the command runs and
-  wiped before it posts the result. Without an app the command inherits the
-  box env, as turns do.
+  as for a turn, in a dir outside `/work` (given to the agent user), refreshed
+  while the command runs and wiped before it posts the result. Without an app
+  the command inherits the box env, as turns do. Secrets are kept at parity with
+  a Copilot turn on purpose: never the box token, never a Claude token (a
+  Claude turn gets it on a pipe, init doesn't get it at all), and the same
+  `COPILOT_GITHUB_TOKEN` (or, with an app, the askpass/helper instead) a turn
+  gets.
 - Messages wait: `messages/next` returns `204` while init is pending or
   running. When it fails, queued messages and any sent later fail with
   `init failed: <error>`, and the workspace shows `init.error` and

@@ -102,8 +102,8 @@ only creates, hibernates, resumes and destroys boxes; everything else
   its sha256 on the workspace record, and passes the box `WORKSPACES_URL`,
   `WORKSPACES_TOKEN` and `WORKSPACES_WORKSPACE` (`<ns>/<key>`) as env.
 - On a new box, before any message, the host pulls the namespace's `init`
-  command (`GET …/init`), runs it once with `sh -c` in `/work` (e.g. a `git
-  clone … .`), streams its output into the session log and posts the result.
+  command (`GET …/init`), runs it once with `sh -c` in `/work` as the same
+  non-root `agent` user as turns (e.g. a `git clone … .`), streams its output into the session log and posts the result.
   Messages wait for it; if it fails they fail.
 - The host long-polls `GET /internal/v1/…/messages/next`, runs
   `copilot -p <text> --allow-all --no-ask-user --no-auto-update --silent` in

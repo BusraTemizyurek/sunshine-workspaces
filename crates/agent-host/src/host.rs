@@ -303,6 +303,21 @@ fn secret_pipe(secret: &str) -> std::io::Result<std::io::PipeReader> {
     Ok(reader)
 }
 
+/// Runs `cmd` as `u`, with its `HOME`, `USER` and `LOGNAME`. Turns and init both
+/// go through here, so they run as the same user with the same env.
+fn as_user(cmd: &mut Command, u: &RunAs) {
+    // std drops root's supplementary groups when it switches uid.
+    cmd.uid(u.uid).gid(u.gid);
+    let home = u.home.to_string_lossy();
+    for (k, v) in [
+        ("HOME", home.as_ref()),
+        ("USER", &u.name),
+        ("LOGNAME", &u.name),
+    ] {
+        cmd.env(k, v);
+    }
+}
+
 /// Runs `file`. With `secret`, the child gets it on descriptor 3 (`TOKEN_FD`)
 /// through a pipe, and `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3`.
 async fn run(
@@ -320,16 +335,7 @@ async fn run(
         .env_clear()
         .envs(base.iter().cloned());
     if let Some(u) = user {
-        // std drops root's supplementary groups when it switches uid.
-        cmd.uid(u.uid).gid(u.gid);
-        let home = u.home.to_string_lossy();
-        for (k, v) in [
-            ("HOME", home.as_ref()),
-            ("USER", &u.name),
-            ("LOGNAME", &u.name),
-        ] {
-            cmd.env(k, v);
-        }
+        as_user(&mut cmd, u);
     }
     for (k, v) in env {
         match v {
@@ -701,6 +707,27 @@ impl AgentHost {
         Ok(())
     }
 
+    /// Gives the work dir, and the agent's config dir if it exists, to the agent
+    /// user before init, so what init creates is the user's like a turn's. Creates
+    /// nothing, so the work dir stays empty for `git clone <url> .`.
+    fn prepare_init(&self, u: &RunAs) -> std::io::Result<()> {
+        let o = &self.0.opts;
+        let skip = [
+            self.0.state_dir.as_path(),
+            self.0.credentials_root.as_path(),
+        ];
+        let config = match o.agent {
+            Agent::Copilot => &o.copilot_home,
+            Agent::Claude => &self.0.claude_config,
+        };
+        for dir in [o.work_dir.as_path(), config] {
+            if dir.exists() && !owned_by(dir, u) {
+                chown_tree(dir, u, &skip)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Runs the agent for one prompt. The agent resumes the same session across turns.
     /// Runs one turn. `token` is the agent's credential for this turn (Claude only).
     async fn run_agent(&self, text: &str, mut env: EnvChanges, token: Option<&str>) -> Outcome {
@@ -880,7 +907,12 @@ impl AgentHost {
             match self.github_token(path).await {
                 Ok(token) => {
                     if let Some(token) = token {
-                        refresh_token(dir, &token);
+                        if refresh_token(dir, &token) {
+                            // The new file is the host's; the agent user reads it.
+                            if let Ok(Some(u)) = &self.0.run_as {
+                                let _ = chown_tree(&dir.join("token"), u, &[]);
+                            }
+                        }
                     }
                     (delay, backoff) = (o.token_refresh, o.token_retry);
                 }
@@ -915,6 +947,8 @@ impl AgentHost {
         if let Ok(Some(u)) = &self.0.run_as {
             if dir.starts_with(&self.0.credentials_root) {
                 chown_tree(&self.0.credentials_root, u, &[]).map_err(|e| e.to_string())?;
+            } else {
+                chown_tree(dir, u, &[]).map_err(|e| e.to_string())?;
             }
         }
         let (host, token_path, dir, refresh) = (
@@ -1253,9 +1287,12 @@ impl AgentHost {
         self.log("init: running");
         let refresh = Stop::default();
         let dir = self.0.opts.init_credentials_dir.clone();
-        let result = match self.credentials("/init/github-token", &dir, &refresh).await {
-            Ok(env) => self.run_init(command, env).await,
-            Err(e) => json!({ "error": format!("github token: {e}") }),
+        let result = match self.init_user() {
+            Err(e) => json!({ "error": e }),
+            Ok(user) => match self.credentials("/init/github-token", &dir, &refresh).await {
+                Ok(env) => self.run_init(command, env, user.as_ref()).await,
+                Err(e) => json!({ "error": format!("github token: {e}") }),
+            },
         };
         refresh.trigger();
         // Before the result: once it is in, the service may snapshot the box.
@@ -1265,9 +1302,19 @@ impl AgentHost {
         self.log(&format!("init: {}", if ok { "done" } else { "failed" }));
     }
 
-    /// Runs `command` with `sh -c` in the work dir, streaming its combined
-    /// output to the service. Returns the result to post.
-    async fn run_init(&self, command: &str, env: EnvChanges) -> Value {
+    /// The user init runs as (the turns' user), with the work dir given to it.
+    fn init_user(&self) -> Result<Option<RunAs>, String> {
+        let user = self.0.run_as.clone()?;
+        if let Some(u) = &user {
+            self.prepare_init(u)
+                .map_err(|e| format!("could not give the work dir to '{}': {e}", u.name))?;
+        }
+        Ok(user)
+    }
+
+    /// Runs `command` with `sh -c` in the work dir as `user`, streaming its
+    /// combined output to the service. Returns the result to post.
+    async fn run_init(&self, command: &str, env: EnvChanges, user: Option<&RunAs>) -> Value {
         let o = &self.0.opts;
         let mut cmd = Command::new("sh");
         cmd.args(["-c", &format!("exec 2>&1\n{command}")])
@@ -1278,6 +1325,9 @@ impl AgentHost {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
+        if let Some(u) = user {
+            as_user(&mut cmd, u);
+        }
         for (k, v) in &env {
             match v {
                 Some(v) => cmd.env(k, v),

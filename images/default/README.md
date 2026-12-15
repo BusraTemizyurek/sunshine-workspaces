@@ -17,4 +17,4 @@ RUN apt-get update \
 
 Point the namespace's `image` at it. In ACA boxes, `az login --identity --client-id $AZURE_CLIENT_ID` uses the namespace's managed identity (`AZURE_CLIENT_ID` is set when the namespace sets `managedIdentityClientId`). Alternatively install it in the namespace `init` (simpler, but slower for every new box).
 
-Agent user: the image has a non-root `agent` user. The agent host runs as root and runs every turn as `agent` (see `crates/agent-host/README.md`), so the agent can't read the host's box token. Other box images need the same user.
+Agent user: the image has a non-root `agent` user. The agent host runs as root and runs every turn and the namespace's `init` as `agent` with `HOME=/home/agent` (see `crates/agent-host/README.md`), so the agent can't read the host's box token and what init installs (`~/.cargo`, `~/.npm`, git config) or creates in `/work` is the agent's. Before init, `/work` holds only what the image puts there (nothing in this image; `COPILOT_HOME`/`CLAUDE_CONFIG_DIR` under it are created later) and it is given to `agent`. Other box images need the same user.
