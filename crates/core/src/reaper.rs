@@ -112,6 +112,7 @@ pub fn start_reaper_loop(reaper: Reaper, interval: Duration, log: Option<Log>) -
             let r = reaper
                 .sweep(&Ctx {
                     request_id: "reaper".into(),
+                    caller: None,
                 })
                 .await;
             if r.lost + r.hibernated + r.resumed + r.retried > 0 {
@@ -136,6 +137,7 @@ pub fn start_expiry_loop(workspaces: Workspaces, interval: Duration, log: Option
             let Ok(r) = workspaces
                 .sweep_expired(&Ctx {
                     request_id: "expiry".into(),
+                    caller: None,
                 })
                 .await
             else {

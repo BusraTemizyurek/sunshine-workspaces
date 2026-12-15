@@ -11,6 +11,8 @@ Run with `pnpm server` (`cargo run -p ws-server --bin workspaces-server`). The r
 ## Config
 
 - `WORKSPACES_PORT` (8080), `WORKSPACES_HOST` (127.0.0.1).
+- `WORKSPACES_AUTH`: `none` (default) or `oidc`, see `docs/design/auth.md`. `none` leaves the API open and logs a warning when `WORKSPACES_HOST` is not loopback.
+  - `oidc`: every `/api/v1` route except `openapi.json` and `docs` needs `Authorization: Bearer <jwt>` from `WORKSPACES_OIDC_ISSUER` (must equal the tokens' `iss`, e.g. `https://login.microsoftonline.com/<tenant>/v2.0`), with an `aud` in `WORKSPACES_OIDC_AUDIENCE` (comma-separated). Keys come from the issuer's `/.well-known/openid-configuration` `jwks_uri`, fetched on first use, cached, and refetched on an unknown `kid` (at most every 30s). RS/PS 256-512 and ES256 signatures; `exp`/`nbf` get 60s leeway. Failures are `401` problem+json with `WWW-Authenticate: Bearer`. The caller (`sub`, `oid`, `name`) goes into `Ctx` for audit only. `/internal` keeps box tokens; health and the web UI assets stay public. The web UI has no sign-in yet, so it can't call the API in this mode.
 - `WORKSPACES_CONFIG` (`./workspaces.config.json`): namespaces file, see below.
 - `WORKSPACES_BOX`: only used when there is no config file: `docker` (default) or `fake` (in-memory, no Docker needed) for the fallback `default` namespace.
 - `WORKSPACES_STORE`: `sqlite` (default), `memory` (lost on restart) or `azure`. Picks both the state backend and the transcript (session log) store.

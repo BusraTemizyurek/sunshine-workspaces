@@ -16,6 +16,7 @@ use axum::routing::{delete, get, post, put, MethodRouter};
 use axum::Router;
 use serde::Serialize;
 use serde_json::Value;
+use ws_core::auth::{Authenticator, Caller};
 use ws_core::{Core, CoreError, Ctx, ErrorKind};
 use ws_telemetry::Telemetry;
 use zod::{Issues, Query};
@@ -25,6 +26,8 @@ pub struct AppState {
     pub core: Arc<Core>,
     pub telemetry: Telemetry,
     pub web: Option<web::Web>,
+    /// Validates API bearer tokens; `None` is auth mode `none`.
+    pub auth: Option<Authenticator>,
 }
 
 impl AppState {
@@ -33,6 +36,7 @@ impl AppState {
             core,
             telemetry: Telemetry::disabled(),
             web: None,
+            auth: None,
         }
     }
 
@@ -134,6 +138,22 @@ pub fn ctx_of(headers: &HeaderMap) -> Ctx {
     Ctx::new(id)
 }
 
+/// The request's `Ctx`, with the caller the auth middleware put there.
+pub struct ReqCtx(pub Ctx);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ReqCtx {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let mut ctx = ctx_of(&parts.headers);
+        ctx.caller = parts.extensions.get::<Caller>().cloned();
+        Ok(ReqCtx(ctx))
+    }
+}
+
 /// The body as JSON; anything unparseable reads as `{}`.
 fn body_json(body: &Bytes) -> Value {
     serde_json::from_slice(body).unwrap_or_else(|_| Value::Object(Default::default()))
@@ -143,43 +163,29 @@ fn body_json(body: &Bytes) -> Value {
 
 type NsKey = Path<(String, String)>;
 
-async fn list_namespaces(
-    State(s): State<AppState>,
-    h: HeaderMap,
-    RawQuery(q): RawQuery,
-) -> Response {
+async fn list_namespaces(State(s): State<AppState>, c: ReqCtx, RawQuery(q): RawQuery) -> Response {
     let query = match zod::list_query(&Query::parse(q.as_deref())) {
         Ok(q) => q,
         Err(i) => return issues(i),
     };
     reply(
         200,
-        s.traced(
-            "core.namespaces.list",
-            s.core.namespaces.list(&ctx_of(&h), &query),
-        )
-        .await,
+        s.traced("core.namespaces.list", s.core.namespaces.list(&c.0, &query))
+            .await,
     )
 }
 
-async fn get_namespace(
-    State(s): State<AppState>,
-    h: HeaderMap,
-    Path(ns): Path<String>,
-) -> Response {
+async fn get_namespace(State(s): State<AppState>, c: ReqCtx, Path(ns): Path<String>) -> Response {
     reply(
         200,
-        s.traced(
-            "core.namespaces.get",
-            s.core.namespaces.get(&ctx_of(&h), &ns),
-        )
-        .await,
+        s.traced("core.namespaces.get", s.core.namespaces.get(&c.0, &ns))
+            .await,
     )
 }
 
 async fn namespace_metrics(
     State(s): State<AppState>,
-    h: HeaderMap,
+    c: ReqCtx,
     Path(ns): Path<String>,
     RawQuery(q): RawQuery,
 ) -> Response {
@@ -190,7 +196,7 @@ async fn namespace_metrics(
         200,
         s.traced(
             "core.metrics.namespace",
-            s.core.metrics.namespace(&ctx_of(&h), &ns, days),
+            s.core.metrics.namespace(&c.0, &ns, days),
         )
         .await,
     )
@@ -198,7 +204,7 @@ async fn namespace_metrics(
 
 async fn create_workspace(
     State(s): State<AppState>,
-    h: HeaderMap,
+    c: ReqCtx,
     Path((ns, key)): NsKey,
     body: Bytes,
 ) -> Response {
@@ -213,7 +219,7 @@ async fn create_workspace(
         201,
         s.traced(
             "core.workspaces.create",
-            s.core.workspaces.create(&ctx_of(&h), &ns, &key, input),
+            s.core.workspaces.create(&c.0, &ns, &key, input),
         )
         .await,
     )
@@ -221,7 +227,7 @@ async fn create_workspace(
 
 async fn list_workspaces(
     State(s): State<AppState>,
-    h: HeaderMap,
+    c: ReqCtx,
     Path(ns): Path<String>,
     RawQuery(q): RawQuery,
 ) -> Response {
@@ -233,22 +239,18 @@ async fn list_workspaces(
         200,
         s.traced(
             "core.workspaces.list",
-            s.core.workspaces.list(&ctx_of(&h), &ns, query),
+            s.core.workspaces.list(&c.0, &ns, query),
         )
         .await,
     )
 }
 
-async fn get_workspace(
-    State(s): State<AppState>,
-    h: HeaderMap,
-    Path((ns, key)): NsKey,
-) -> Response {
+async fn get_workspace(State(s): State<AppState>, c: ReqCtx, Path((ns, key)): NsKey) -> Response {
     reply(
         200,
         s.traced(
             "core.workspaces.get",
-            s.core.workspaces.get(&ctx_of(&h), &ns, &key),
+            s.core.workspaces.get(&c.0, &ns, &key),
         )
         .await,
     )
@@ -256,7 +258,7 @@ async fn get_workspace(
 
 async fn update_workspace(
     State(s): State<AppState>,
-    h: HeaderMap,
+    c: ReqCtx,
     Path((ns, key)): NsKey,
     body: Bytes,
 ) -> Response {
@@ -268,7 +270,7 @@ async fn update_workspace(
         200,
         s.traced(
             "core.workspaces.update",
-            s.core.workspaces.update(&ctx_of(&h), &ns, &key, input),
+            s.core.workspaces.update(&c.0, &ns, &key, input),
         )
         .await,
     )
@@ -276,13 +278,13 @@ async fn update_workspace(
 
 async fn delete_workspace(
     State(s): State<AppState>,
-    h: HeaderMap,
+    c: ReqCtx,
     Path((ns, key)): NsKey,
 ) -> Response {
     match s
         .traced(
             "core.workspaces.delete",
-            s.core.workspaces.delete(&ctx_of(&h), &ns, &key),
+            s.core.workspaces.delete(&c.0, &ns, &key),
         )
         .await
     {
@@ -293,36 +295,33 @@ async fn delete_workspace(
 
 async fn workspace_metrics(
     State(s): State<AppState>,
-    h: HeaderMap,
+    c: ReqCtx,
     Path((ns, key)): NsKey,
 ) -> Response {
     reply(
         200,
-        s.traced(
-            "core.metrics.get",
-            s.core.metrics.get(&ctx_of(&h), &ns, &key),
-        )
-        .await,
+        s.traced("core.metrics.get", s.core.metrics.get(&c.0, &ns, &key))
+            .await,
     )
 }
 
-async fn hibernate(State(s): State<AppState>, h: HeaderMap, Path((ns, key)): NsKey) -> Response {
+async fn hibernate(State(s): State<AppState>, c: ReqCtx, Path((ns, key)): NsKey) -> Response {
     reply(
         202,
         s.traced(
             "core.lifecycle.hibernate",
-            s.core.lifecycle.hibernate(&ctx_of(&h), &ns, &key),
+            s.core.lifecycle.hibernate(&c.0, &ns, &key),
         )
         .await,
     )
 }
 
-async fn resume(State(s): State<AppState>, h: HeaderMap, Path((ns, key)): NsKey) -> Response {
+async fn resume(State(s): State<AppState>, c: ReqCtx, Path((ns, key)): NsKey) -> Response {
     reply(
         202,
         s.traced(
             "core.lifecycle.resume",
-            s.core.lifecycle.resume(&ctx_of(&h), &ns, &key),
+            s.core.lifecycle.resume(&c.0, &ns, &key),
         )
         .await,
     )
@@ -330,7 +329,7 @@ async fn resume(State(s): State<AppState>, h: HeaderMap, Path((ns, key)): NsKey)
 
 async fn send_message(
     State(s): State<AppState>,
-    h: HeaderMap,
+    c: ReqCtx,
     Path((ns, key)): NsKey,
     body: Bytes,
 ) -> Response {
@@ -342,30 +341,23 @@ async fn send_message(
         201,
         s.traced(
             "core.messages.send",
-            s.core.messages.send(&ctx_of(&h), &ns, &key, &text),
+            s.core.messages.send(&c.0, &ns, &key, &text),
         )
         .await,
     )
 }
 
-async fn list_messages(
-    State(s): State<AppState>,
-    h: HeaderMap,
-    Path((ns, key)): NsKey,
-) -> Response {
+async fn list_messages(State(s): State<AppState>, c: ReqCtx, Path((ns, key)): NsKey) -> Response {
     reply(
         200,
-        s.traced(
-            "core.messages.list",
-            s.core.messages.list(&ctx_of(&h), &ns, &key),
-        )
-        .await,
+        s.traced("core.messages.list", s.core.messages.list(&c.0, &ns, &key))
+            .await,
     )
 }
 
 async fn session(
     State(s): State<AppState>,
-    h: HeaderMap,
+    c: ReqCtx,
     Path((ns, key)): NsKey,
     RawQuery(q): RawQuery,
 ) -> Response {
@@ -377,7 +369,7 @@ async fn session(
         200,
         s.traced(
             "core.messages.session",
-            s.core.messages.session(&ctx_of(&h), &ns, &key, offset),
+            s.core.messages.session(&c.0, &ns, &key, offset),
         )
         .await,
     )
@@ -841,6 +833,39 @@ async fn trace(State(s): State<AppState>, req: Request, next: Next) -> Response 
     out.unwrap_or_else(internal_error)
 }
 
+/// Requires a valid bearer token on the public API when auth is on. The
+/// OpenAPI document and docs page, the web UI and `/internal` stay open.
+async fn authenticate(State(s): State<AppState>, mut req: Request, next: Next) -> Response {
+    let Some(auth) = &s.auth else {
+        return next.run(req).await;
+    };
+    let path = req.uri().path().to_string();
+    if !path.starts_with("/api/") || path == "/api/v1/openapi.json" || path == "/api/v1/docs" {
+        return next.run(req).await;
+    }
+    let ctx = ctx_of(req.headers());
+    match s
+        .traced(
+            "core.auth.authenticate",
+            auth.authenticate(&ctx, bearer(req.headers())),
+        )
+        .await
+    {
+        Ok(caller) => {
+            req.extensions_mut().insert(caller);
+            next.run(req).await
+        }
+        Err(e) => {
+            let mut res = core_error(&e);
+            if e.kind == ErrorKind::Unauthorized {
+                res.headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            }
+            res
+        }
+    }
+}
+
 /// `/a/{b}` as Hono writes routes: `/a/:b`.
 fn hono_route(axum: &str) -> String {
     let re = regex::Regex::new(r"\{([^}]+)\}").unwrap();
@@ -867,6 +892,7 @@ fn finish(router: Router<AppState>, state: AppState, internal: bool) -> Router {
     router
         .fallback(fallback)
         .method_not_allowed_fallback(fallback)
+        .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .layer(middleware::from_fn_with_state(state.clone(), trace))
         .layer(axum::Extension(Internal(internal)))
         .layer(middleware::map_response(default_content_type))

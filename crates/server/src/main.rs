@@ -11,6 +11,8 @@ use ws_box_aca::{check_service_url, create_aca_runtime_from_settings, AcaBoxSett
 use ws_box_docker::{
     create_docker_runtime, DockerBoxSettings, DockerRuntimeOptions, DEFAULT_SOCKET_PATH,
 };
+use ws_core::auth::{oidc_authenticator, Authenticator, OidcConfig};
+use ws_core::github::default_fetch;
 use ws_core::{
     create_core, start_expiry_loop, start_reaper_loop, Core, CoreDeps, Ctx, NamespaceDef,
     RuntimeFor, Store,
@@ -177,6 +179,50 @@ async fn open_store() -> Result<Store, String> {
     }
 }
 
+/// `WORKSPACES_AUTH`: `none` (default) or `oidc`. See `docs/design/auth.md`.
+fn authenticator(hostname: &str) -> Result<Option<Authenticator>, String> {
+    match env("WORKSPACES_AUTH").as_deref().unwrap_or("none") {
+        "none" => {
+            let loopback = hostname == "localhost"
+                || hostname
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback());
+            if !loopback {
+                log(
+                    Level::Warn,
+                    &format!(
+                        "WORKSPACES_AUTH=none on non-loopback host {hostname}: the API is open to anyone who can reach it; set WORKSPACES_AUTH=oidc"
+                    ),
+                    Map::new(),
+                );
+            }
+            Ok(None)
+        }
+        "oidc" => {
+            let issuer = env("WORKSPACES_OIDC_ISSUER")
+                .filter(|v| !v.is_empty())
+                .ok_or("WORKSPACES_AUTH=oidc needs WORKSPACES_OIDC_ISSUER")?;
+            let audiences: Vec<String> = env("WORKSPACES_OIDC_AUDIENCE")
+                .unwrap_or_default()
+                .split(',')
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty())
+                .collect();
+            if audiences.is_empty() {
+                return Err("WORKSPACES_AUTH=oidc needs WORKSPACES_OIDC_AUDIENCE".into());
+            }
+            info(&format!("auth: oidc, issuer {issuer}"));
+            Ok(Some(oidc_authenticator(
+                OidcConfig::new(issuer, audiences),
+                default_fetch(),
+            )))
+        }
+        other => Err(format!(
+            "Unknown WORKSPACES_AUTH '{other}'; use none or oidc"
+        )),
+    }
+}
+
 fn web() -> Web {
     match env("WORKSPACES_WEB_ROOT") {
         Some(root) => Web::Dir(PathBuf::from(root)),
@@ -231,6 +277,8 @@ async fn main() {
     let internal_port = env_num("WORKSPACES_INTERNAL_PORT", default_internal) as u16;
     let internal_url = env("WORKSPACES_INTERNAL_URL")
         .unwrap_or_else(|| format!("http://host.docker.internal:{internal_port}"));
+
+    let auth = authenticator(&hostname).unwrap_or_else(|e| fail(&e));
 
     let mut box_env = BTreeMap::from([("WORKSPACES_URL".to_string(), internal_url.clone())]);
     // Temporary: the box's agent auth (Copilot CLI, Claude Code) comes straight from the server env.
@@ -299,6 +347,7 @@ async fn main() {
         core: core.clone(),
         telemetry: telemetry.clone(),
         web: Some(web()),
+        auth,
     };
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let serve = |l: tokio::net::TcpListener, app: axum::Router| {

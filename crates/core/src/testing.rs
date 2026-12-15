@@ -33,6 +33,7 @@ mod workspaces_tests;
 pub fn ctx() -> Ctx {
     Ctx {
         request_id: "test".into(),
+        caller: None,
     }
 }
 

@@ -10,6 +10,7 @@ use ws_box::{fake_runtime, BoxRuntime, BoxSettings};
 use ws_store::StoreError;
 
 pub mod aggregates;
+pub mod auth;
 pub mod github;
 pub mod jsutil;
 pub mod latency;
@@ -84,12 +85,15 @@ impl From<StoreError> for CoreError {
 #[derive(Debug, Clone, Default)]
 pub struct Ctx {
     pub request_id: String,
+    /// The authenticated API caller, for audit only; `None` without auth or for internal calls.
+    pub caller: Option<auth::Caller>,
 }
 
 impl Ctx {
     pub fn new(request_id: impl Into<String>) -> Self {
         Ctx {
             request_id: request_id.into(),
+            caller: None,
         }
     }
 }

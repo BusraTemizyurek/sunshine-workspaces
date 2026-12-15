@@ -32,5 +32,9 @@ ws-telemetry.workspace = true
 mimalloc.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+jsonwebtoken.workspace = true
+rand.workspace = true
+rsa.workspace = true
 tower.workspace = true
 http-body-util.workspace = true

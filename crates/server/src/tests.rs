@@ -745,3 +745,192 @@ async fn serves_the_openapi_document_and_docs() {
     assert!(docs.body.contains("/api/v1/openapi.json"));
     assert!(docs.body.contains("@scalar/api-reference@"));
 }
+
+// ---- API bearer auth (`WORKSPACES_AUTH=oidc`) -------------------------------
+
+mod oidc {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::OnceLock;
+
+    use base64::Engine;
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use rsa::pkcs1::EncodeRsaPrivateKey;
+    use rsa::traits::PublicKeyParts;
+    use rsa::RsaPrivateKey;
+    use ws_core::auth::{oidc_authenticator, OidcConfig};
+    use ws_core::github::default_fetch;
+
+    use super::*;
+
+    const AUD: &str = "api://workspaces";
+
+    fn keys() -> &'static [RsaPrivateKey; 2] {
+        static K: OnceLock<[RsaPrivateKey; 2]> = OnceLock::new();
+        K.get_or_init(|| {
+            let mut rng = rand::thread_rng();
+            [
+                RsaPrivateKey::new(&mut rng, 2048).unwrap(),
+                RsaPrivateKey::new(&mut rng, 2048).unwrap(),
+            ]
+        })
+    }
+
+    fn b64(b: &[u8]) -> String {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+    }
+
+    /// A fake issuer serving discovery and a JWKS with key 0 as `k1`; counts JWKS fetches.
+    async fn issuer() -> (String, Arc<AtomicUsize>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let k = &keys()[0];
+        let jwks = json!({ "keys": [{
+            "kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig",
+            "n": b64(&k.n().to_bytes_be()), "e": b64(&k.e().to_bytes_be()),
+        }]});
+        let disco = json!({ "issuer": base, "jwks_uri": format!("{base}/keys") });
+        let h = hits.clone();
+        let app = Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                axum::routing::get(move || async move { axum::Json(disco) }),
+            )
+            .route(
+                "/keys",
+                axum::routing::get(move || {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    async move { axum::Json(jwks) }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        (base, hits)
+    }
+
+    fn token(key: usize, kid: &str, claims: Value) -> String {
+        let pem = keys()[key].to_pkcs1_pem(Default::default()).unwrap();
+        let mut h = Header::new(Algorithm::RS256);
+        h.kid = Some(kid.into());
+        encode(
+            &h,
+            &claims,
+            &EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn claims(iss: &str) -> Value {
+        let now = chrono_now();
+        json!({ "iss": iss, "aud": AUD, "sub": "user-1", "oid": "oid-1", "name": "Ada",
+                "iat": now, "nbf": now, "exp": now + 600 })
+    }
+
+    fn chrono_now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    }
+
+    async fn app() -> (Router, String, Arc<AtomicUsize>) {
+        let (iss, hits) = issuer().await;
+        let mut cfg = OidcConfig::new(iss.clone(), vec![AUD.into()]);
+        cfg.refetch_after = std::time::Duration::ZERO;
+        let core = create_core(CoreDeps {
+            namespaces: vec![NamespaceDef::new(
+                "team-a",
+                BoxSettings::new("fake", "fake"),
+            )],
+            ..Default::default()
+        });
+        let mut state = AppState::new(Arc::new(core));
+        state.auth = Some(oidc_authenticator(cfg, default_fetch()));
+        (build_app(state, true), iss, hits)
+    }
+
+    async fn call(app: &Router, token: Option<&str>) -> Res {
+        send(app, "GET", "/api/v1/namespaces/team-a", None, token).await
+    }
+
+    fn assert_401(r: &Res) {
+        assert_eq!(r.status, 401, "{}", r.body);
+        assert_eq!(r.headers["www-authenticate"], "Bearer");
+        assert_eq!(r.headers["content-type"], "application/problem+json");
+    }
+
+    #[tokio::test]
+    async fn accepts_a_valid_token_and_caches_the_keys() {
+        let (app, iss, hits) = app().await;
+        let t = token(0, "k1", claims(&iss));
+        assert_eq!(call(&app, Some(&t)).await.status, 200);
+        assert_eq!(call(&app, Some(&t)).await.status, 200);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn refetches_the_jwks_for_an_unknown_kid() {
+        let (app, iss, hits) = app().await;
+        assert_401(&call(&app, Some(&token(0, "k2", claims(&iss)))).await);
+        assert_401(&call(&app, Some(&token(0, "k2", claims(&iss)))).await);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn rejects_missing_and_invalid_tokens() {
+        let (app, iss, _) = app().await;
+        assert_401(&call(&app, None).await);
+        assert_401(&call(&app, Some("not-a-jwt")).await);
+        let mut wrong_aud = claims(&iss);
+        wrong_aud["aud"] = "someone-else".into();
+        let mut wrong_iss = claims(&iss);
+        wrong_iss["iss"] = "https://evil.example".into();
+        let mut expired = claims(&iss);
+        expired["exp"] = (chrono_now() - 3600).into();
+        let mut early = claims(&iss);
+        early["nbf"] = (chrono_now() + 3600).into();
+        for c in [wrong_aud, wrong_iss, expired, early] {
+            assert_401(&call(&app, Some(&token(0, "k1", c))).await);
+        }
+        // Signed by another key under the trusted kid.
+        assert_401(&call(&app, Some(&token(1, "k1", claims(&iss)))).await);
+    }
+
+    #[tokio::test]
+    async fn leaves_internal_routes_docs_and_the_web_ui_open() {
+        let (app, _, _) = app().await;
+        let r = send(
+            &app,
+            "GET",
+            "/internal/v1/namespaces/team-a/workspaces/w/messages/next",
+            None,
+            Some("box"),
+        )
+        .await;
+        // Box-token auth decides, not OIDC.
+        assert_eq!(r.json()["detail"], "Invalid box token");
+        assert!(r.headers.get("www-authenticate").is_none());
+        assert_eq!(get(&app, "/api/v1/openapi.json").await.status, 200);
+        assert_ne!(get(&app, "/").await.status, 401);
+    }
+
+    #[tokio::test]
+    async fn puts_the_caller_in_ctx() {
+        let (iss, _) = issuer().await;
+        let auth = oidc_authenticator(
+            OidcConfig::new(iss.clone(), vec![AUD.into()]),
+            default_fetch(),
+        );
+        let caller = auth
+            .authenticate(&Ctx::new("t"), Some(&token(0, "k1", claims(&iss))))
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                caller.sub.as_str(),
+                caller.oid.as_deref(),
+                caller.name.as_deref()
+            ),
+            ("user-1", Some("oid-1"), Some("Ada"))
+        );
+    }
+}

@@ -24,6 +24,8 @@ When a message finishes (`complete`, or failed as lost), `usage.rs` derives its 
 
 `core.messages.init_claim` / `init_output` / `init_result` run a namespace's `init` command once per workspace: create sets `init: pending`; the first claim moves it to `running` and is the only one that returns the command; `next` returns nothing until it is `done`; a failure fails queued and later messages (`init failed: …`) and keeps a redacted log tail. `hibernate` is a `Conflict` while it is pending or running; the reaper fails one running past 15 min plus `lostAfterMs`. `core.github.init_token` mints a token for it. See "Init command" in `docs/design/workspaces-internal.md`.
 
+`auth::oidc_authenticator(OidcConfig, fetch)` validates API bearer tokens (`docs/design/auth.md`): signature against the issuer's JWKS (discovered, cached, refetched on an unknown `kid`), `iss`, `aud`, `exp`/`nbf`. It returns the `Caller` (`sub`, `oid`, `name`), which transports put in `Ctx.caller` for audit only; there is no authorization. Missing or invalid tokens are `Unauthorized`, an unreachable issuer `Unavailable`.
+
 ## Boundaries
 
 No HTTP or other transport concerns. No reading config or env; dependencies are passed in.
