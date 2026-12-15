@@ -17,7 +17,7 @@ use crate::types::{
     InitClaim, InitStatus, Message, MessageList, MessageResult, MessageStatus, MessageTimings,
     SessionPage, StoredWorkspace,
 };
-use crate::usage::{build_usage, parse_event, SessionEvent};
+use crate::usage::{build_usage, claude_cost, parse_event, SessionEvent};
 use crate::{err, new_id, notify, CoreResult, Ctx, ErrorKind, MessageFinished, Observer};
 
 pub const TURN_EVENT: &str = "workspaces.turn";
@@ -193,7 +193,18 @@ impl Messages {
     ) -> CoreResult<(Message, Vec<SessionEvent>)> {
         let events = self.events_of(ns, key, &m).await?;
         m.timings = Some(timings_of(&m));
-        if let Some(u) = build_usage(&events) {
+        if let Some(mut u) = build_usage(&events) {
+            if let Some(total) = u.session_cost_usd {
+                // Claude's cost record is a running total for the session.
+                let earlier = self.store().list_messages(ns, key).await?;
+                u.cost_usd = Some(claude_cost(
+                    total,
+                    earlier
+                        .iter()
+                        .filter(|e| e.value.id < m.id)
+                        .filter_map(|e| e.value.usage.as_ref()?.session_cost_usd),
+                ));
+            }
             m.usage = Some(u);
         }
         Ok((m, events))

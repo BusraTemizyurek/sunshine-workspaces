@@ -221,6 +221,11 @@ export const MessageUsage = z.object({
   errors: z.number().int(),
   aborted: z.boolean(),
   copilotVersion: z.string().optional(),
+  /** Claude Code: this message's API-equivalent cost in USD (not what a subscription bills). */
+  costUsd: z.number().optional(),
+  /** Claude Code: the session's running cost total at the end of this message. */
+  sessionCostUsd: z.number().optional(),
+  claudeVersion: z.string().optional(),
 });
 export type MessageUsage = z.infer<typeof MessageUsage>;
 
@@ -421,6 +426,8 @@ export const WorkspaceMetrics = z.object({
     aic: z.number(),
     nanoAiu: z.number(),
     premiumRequests: z.number(),
+    /** Claude Code: the sum of the messages' `costUsd`; absent when none has one. */
+    costUsd: z.number().optional(),
     tokens: TokenCounts,
     /** cacheRead / input, or null without input. */
     cacheHitRate: z.number().nullable(),

@@ -286,6 +286,53 @@ async fn stores_usage_and_timings() {
         .map(|v| v.as_f64().unwrap()),
         [2.0, 2.0, 1.0, 1.0, 5000.0]
     );
+    assert!(t.get("costUsd").is_none());
+}
+
+#[tokio::test]
+async fn stores_each_claude_turn_cost_from_the_session_total() {
+    let (core, _, first) = clocked().await;
+    let turn = |id: &str, total: f64| {
+        vec![
+            json!({ "type": "assistant", "uuid": format!("a-{id}"), "message": {
+                "id": format!("msg-{id}"), "model": "claude-sonnet-5-5", "content": [],
+                "usage": { "input_tokens": 1, "output_tokens": 2 } } })
+            .to_string(),
+            json!({ "type": "cost-state", "totalCostUSD": total }).to_string(),
+        ]
+    };
+    core.messages
+        .append_events(&ctx(), "n", "w", &turn("1", 0.0277425))
+        .await
+        .unwrap();
+    core.messages
+        .complete(&ctx(), "n", "w", &first, &answer("a"))
+        .await
+        .unwrap();
+    let second = core
+        .messages
+        .send(&ctx(), "n", "w", "again")
+        .await
+        .unwrap()
+        .id;
+    core.messages.next(&ctx(), "n", "w", 0).await.unwrap();
+    core.messages
+        .append_events(&ctx(), "n", "w", &turn("2", 0.0307128))
+        .await
+        .unwrap();
+    core.messages
+        .complete(&ctx(), "n", "w", &second, &answer("b"))
+        .await
+        .unwrap();
+    let items = core.messages.list(&ctx(), "n", "w").await.unwrap().items;
+    let costs: Vec<_> = items
+        .iter()
+        .map(|m| m.usage.as_ref().unwrap().cost_usd)
+        .collect();
+    assert_eq!(costs, vec![Some(0.027743), Some(0.00297)]);
+    let t = core.metrics.get(&ctx(), "n", "w").await.unwrap()["totals"].clone();
+    assert_eq!(t["costUsd"], json!(0.030713));
+    assert_eq!(t["aic"], json!(0.0));
 }
 
 struct Throwing(Mutex<Vec<String>>);

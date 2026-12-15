@@ -7,6 +7,7 @@ import {
   formatPercent,
   formatSpan,
   formatStatPair,
+  formatUsd,
   listQuery,
   parseLabels,
   pollDelay,
@@ -133,5 +134,27 @@ describe("metric formatting", () => {
         count: 0,
       }),
     ).toBe("—");
+  });
+});
+
+describe("formatUsd", () => {
+  it("formats dollar amounts", () => {
+    expect(
+      [
+        0,
+        0.004,
+        0.0307,
+        12.4,
+        1240.4,
+        undefined,
+      ].map(formatUsd),
+    ).toEqual([
+      "$0",
+      "<$0.01",
+      "$0.03",
+      "$12.40",
+      "$1,240",
+      "—",
+    ]);
   });
 });

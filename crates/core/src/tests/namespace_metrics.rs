@@ -87,6 +87,9 @@ fn usage(aic: f64, tool: &str) -> MessageUsage {
         errors: 0.0,
         aborted: false,
         copilot_version: None,
+        cost_usd: None,
+        session_cost_usd: None,
+        claude_version: None,
     }
 }
 

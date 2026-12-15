@@ -13,6 +13,9 @@ store; an external telemetry backend is optional and only for operators.
   OpenTelemetry export is not used: it loses the root span and all metrics on
   SIGTERM, its tool spans always report success, and it ignores
   `TRACEPARENT`.
+- **Claude Code session records.** For a Claude namespace the host ships the
+  `user`, `assistant`, `system`, `summary` and `cost-state` records of the
+  CLI's session log instead (see "Claude Code usage" below).
 - **Service timestamps.** The message record (`createdAt`, `startedAt`,
   `finishedAt`) and the lifecycle log (below).
 
@@ -39,7 +42,27 @@ records the session log's line count on the message (internal
 | `copilotVersion` | `session.start` / `session.resume` `data.copilotVersion` |
 
 `session.shutdown` totals are cumulative across `--resume`, so they are not
-used. A message whose agent reported no events (e.g. `WORKSPACES_AGENT_CMD`)
+used.
+
+**Claude Code usage.** When the turn's events hold Claude records, `usage` is
+built from them instead:
+
+| Field | Rule |
+|---|---|
+| `tokens` | per API response (`message.id`, counted once: the CLI writes one record per content block, each with the response's `usage`; the last wins): `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` as input (so input includes cache reads, as for Copilot), `output_tokens`, `cache_read_input_tokens` as cacheRead, `cache_creation_input_tokens` as cacheWrite; reasoning is 0 (thinking is in output) |
+| `llm` | one call per `message.id`; the first answers the user, the rest are agent calls. No latency: the records carry none |
+| `models` | per `message.model`; `nanoAiu` 0 |
+| `tools` | `tool_use` blocks and `tool_result` blocks paired by `tool_use_id`; duration from the two record timestamps; `is_error: true` is a failure |
+| `subagents` | `tool_use` of `Task` or `Agent` |
+| `errors` | assistant records with `isApiErrorMessage` |
+| `sessionCostUsd` | the last `cost-state` `totalCostUSD`: a running total for the session, kept across `--resume` |
+| `costUsd` | `sessionCostUsd` less the largest `sessionCostUsd` of the workspace's earlier messages (the whole total if it is lower: the session started over), 6 decimals. It is the API list price; a subscription is not billed per token |
+| `claudeVersion` | the records' `version` |
+
+`aic`, `nanoAiu` and `premiumRequests` are 0. The workspace metrics add
+`totals.costUsd` (the sum of `costUsd`) when any message has one, and the
+Metrics tab then shows cost in USD instead of AI credits. Namespace metrics
+and the telemetry export still count AI credits only. A message whose agent reported no events (e.g. `WORKSPACES_AGENT_CMD`)
 has no `usage`; the UI shows `—`, never 0.
 
 **Latency histogram.** Buckets with upper bounds 250, 500, 1000, 2000, 3000,

@@ -290,6 +290,16 @@ pub struct MessageUsage {
     pub aborted: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub copilot_version: Option<String>,
+    /// Claude Code: this message's API-equivalent cost in USD (not what a
+    /// subscription bills).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cost_usd: Option<f64>,
+    /// Claude Code: the session's running cost total at the end of this message,
+    /// which `cost_usd` is the increase of.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub session_cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub claude_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

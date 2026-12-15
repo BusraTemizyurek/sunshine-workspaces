@@ -5,7 +5,7 @@ use crate::metrics::{box_timeline, stat_pair};
 use crate::spans::build_spans;
 use crate::time::{iso, parse_f};
 use crate::types::{LifecycleEvent, LifecycleKind, LifecycleTrigger, ToolUsage};
-use crate::usage::{build_usage, merge_tools};
+use crate::usage::{build_usage, claude_cost, merge_tools};
 
 fn usage_record(ts: &str, usage: Value) -> Value {
     json!({ "type": "session.usage_record", "timestamp": ts, "data": { "usage": usage } })
@@ -250,4 +250,91 @@ fn spans_nested_and_timed() {
     assert_eq!(a["gen_ai.usage.input_tokens"].as_f64(), Some(10.0));
     assert_eq!(a["copilot.initiator"], json!("user"));
     assert_eq!(spans[2].attributes["process.exit.code"].as_f64(), Some(2.0));
+}
+
+/// A Claude Code assistant record: one content block of API response `id`.
+fn claude_assistant(id: &str, ts: &str, block: Value, usage: Value) -> Value {
+    json!({ "type": "assistant", "timestamp": ts, "version": "2.1.347",
+        "message": { "id": id, "model": "claude-sonnet-5-5", "role": "assistant",
+            "content": [block], "usage": usage } })
+}
+
+fn claude_result(id: &str, ts: &str, is_error: bool) -> Value {
+    json!({ "type": "user", "timestamp": ts,
+        "message": { "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": id, "content": "ok", "is_error": is_error }
+        ] } })
+}
+
+#[test]
+fn build_usage_reads_claude_records() {
+    let usage = |output: u32| {
+        json!({ "input_tokens": 4, "output_tokens": output, "cache_read_input_tokens": 300,
+            "cache_creation_input_tokens": 100 })
+    };
+    let u = build_usage(&[
+        json!({ "type": "user", "timestamp": "2026-01-01T00:00:00Z",
+            "message": { "role": "user", "content": "hi" } }),
+        // One API response written as two records (thinking, then a tool call):
+        // counted once, with its last usage.
+        claude_assistant(
+            "msg_1",
+            "2026-01-01T00:00:01Z",
+            json!({ "type": "thinking", "thinking": "…" }),
+            usage(1),
+        ),
+        claude_assistant(
+            "msg_1",
+            "2026-01-01T00:00:01Z",
+            json!({ "type": "tool_use", "id": "t1", "name": "Bash", "input": {} }),
+            usage(20),
+        ),
+        claude_result("t1", "2026-01-01T00:00:03.500Z", true),
+        claude_assistant(
+            "msg_2",
+            "2026-01-01T00:00:04Z",
+            json!({ "type": "tool_use", "id": "t2", "name": "Task", "input": {} }),
+            usage(10),
+        ),
+        claude_result("t2", "2026-01-01T00:00:09Z", false),
+        json!({ "type": "assistant", "isApiErrorMessage": true,
+            "message": { "id": "x", "model": "<synthetic>", "content": [] } }),
+        json!({ "type": "cost-state", "totalCostUSD": 0.0307 }),
+    ])
+    .unwrap();
+    let t = &u.tokens;
+    assert_eq!(
+        [t.input, t.output, t.cache_read, t.cache_write, t.reasoning],
+        [808.0, 30.0, 600.0, 200.0, 0.0]
+    );
+    assert_eq!(
+        (u.llm.calls, u.llm.user_calls, u.llm.agent_calls),
+        (2.0, 1.0, 1.0)
+    );
+    assert_eq!(u.models.len(), 1);
+    assert_eq!(
+        (u.models[0].model.as_str(), u.models[0].calls),
+        ("claude-sonnet-5-5", 2.0)
+    );
+    assert_eq!(
+        (u.tool_calls, u.tool_failures, u.subagents, u.errors),
+        (2.0, 1.0, 1.0, 1.0)
+    );
+    let bash = u.tools.iter().find(|t| t.tool == "Bash").unwrap();
+    assert_eq!((bash.failures, bash.latency.max_ms), (1.0, 2500.0));
+    assert_eq!((u.aic, u.premium_requests), (0.0, 0.0));
+    assert_eq!(u.session_cost_usd, Some(0.0307));
+    assert_eq!(u.cost_usd, None);
+    assert_eq!(u.claude_version.as_deref(), Some("2.1.347"));
+    assert_eq!(u.copilot_version, None);
+}
+
+#[test]
+fn claude_cost_is_the_increase_of_the_session_total() {
+    assert_eq!(claude_cost(0.0277425, std::iter::empty()), 0.027743);
+    assert_eq!(claude_cost(0.0307128, [0.0277425].into_iter()), 0.002970);
+    // A failed turn without a cost record leaves no gap: the largest earlier total counts.
+    assert_eq!(claude_cost(0.04, [0.03, 0.01].into_iter()), 0.01);
+    // A lower total means the session started over.
+    assert_eq!(claude_cost(0.005, [0.03].into_iter()), 0.005);
 }

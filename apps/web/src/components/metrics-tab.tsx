@@ -6,6 +6,8 @@ import {
   formatDuration,
   formatNumber,
   formatPercent,
+  formatUsd,
+  USD_NOTE,
 } from "../lib/format.js";
 import { Banner } from "./banner.js";
 import { BoxLifecycle } from "./box-lifecycle.js";
@@ -38,7 +40,20 @@ const Card = ({ label, value, sub }: { label: string; value: string; sub?: strin
 const statusLabel = (m: MessageMetrics) =>
   m.usage?.aborted ? "aborted" : m.status === "failed" ? "failed" : m.status;
 
-const MessageRow = ({ m, maxAic, maxMs }: { m: MessageMetrics; maxAic: number; maxMs: number }) => {
+/** A message's cost in the workspace's unit: USD for Claude Code, AI credits for Copilot. */
+const costOf = (m: MessageMetrics, usd: boolean) => (usd ? m.usage?.costUsd : m.usage?.aic) ?? 0;
+
+const MessageRow = ({
+  m,
+  usd,
+  maxCost,
+  maxMs,
+}: {
+  m: MessageMetrics;
+  usd: boolean;
+  maxCost: number;
+  maxMs: number;
+}) => {
   const u = m.usage;
   const q = m.timings.queueMs ?? 0;
   const r = m.timings.runMs ?? 0;
@@ -55,8 +70,8 @@ const MessageRow = ({ m, maxAic, maxMs }: { m: MessageMetrics; maxAic: number; m
         </span>
       </td>
       <td className="num">
-        {u ? formatAic(u.aic) : "—"}
-        {u ? <Bar value={u.aic} max={maxAic} className="seg-0" /> : null}
+        {u ? (usd ? formatUsd(u.costUsd) : formatAic(u.aic)) : "—"}
+        {u ? <Bar value={costOf(m, usd)} max={maxCost} className="seg-0" /> : null}
       </td>
       <td className="num">
         {u ? formatCompact(u.tokens.input + u.tokens.output) : "—"}
@@ -111,7 +126,9 @@ export const MetricsTab = ({
   const msgs = [
     ...data.byMessage,
   ].reverse();
-  const maxAic = Math.max(0, ...data.byMessage.map((m) => m.usage?.aic ?? 0));
+  // Claude Code workspaces report a USD cost instead of AI credits.
+  const usd = t.costUsd !== undefined;
+  const maxCost = Math.max(0, ...data.byMessage.map((m) => costOf(m, usd)));
   const maxMs = Math.max(0, ...data.byMessage.map((m) => m.timings.wallMs ?? 0));
   const maxToolCalls = Math.max(0, ...data.byTool.map((x) => x.calls));
   const uncached = Math.max(0, t.tokens.input - t.tokens.cacheRead);
@@ -122,15 +139,19 @@ export const MetricsTab = ({
       {error ? <Banner>Refresh failed: {error}</Banner> : null}
       {t.metered === 0 ? (
         <div className="banner info">
-          No Copilot metrics yet. They are recorded when a message finishes.
+          No agent metrics yet. They are recorded when a message finishes.
         </div>
       ) : null}
       <div className="stats">
-        <Card
-          label="AI credits"
-          value={t.metered ? formatAic(t.aic) : "—"}
-          sub={`${formatNumber(t.premiumRequests)} premium requests`}
-        />
+        {usd ? (
+          <Card label="Cost (USD)" value={formatUsd(t.costUsd)} sub="API list price" />
+        ) : (
+          <Card
+            label="AI credits"
+            value={t.metered ? formatAic(t.aic) : "—"}
+            sub={`${formatNumber(t.premiumRequests)} premium requests`}
+          />
+        )}
         <Card
           label="Messages"
           value={formatNumber(t.messages)}
@@ -163,7 +184,7 @@ export const MetricsTab = ({
           <h3>Per message</h3>
           <span className="muted">Newest first</span>
           <div className="spacer" />
-          <Sparkline values={data.byMessage.map((m) => m.usage?.aic ?? 0)} />
+          <Sparkline values={data.byMessage.map((m) => costOf(m, usd))} />
         </header>
         {msgs.length ? (
           <div className="table-scroll">
@@ -172,7 +193,7 @@ export const MetricsTab = ({
                 <tr>
                   <th>Message</th>
                   <th>Status</th>
-                  <th className="num">AIC</th>
+                  <th className="num">{usd ? "Cost" : "AIC"}</th>
                   <th className="num">Tokens</th>
                   <th className="num">LLM</th>
                   <th className="num">Tools</th>
@@ -181,7 +202,7 @@ export const MetricsTab = ({
               </thead>
               <tbody>
                 {msgs.map((m) => (
-                  <MessageRow key={m.id} m={m} maxAic={maxAic} maxMs={maxMs} />
+                  <MessageRow key={m.id} m={m} usd={usd} maxCost={maxCost} maxMs={maxMs} />
                 ))}
               </tbody>
             </table>
@@ -248,7 +269,7 @@ export const MetricsTab = ({
               <tr>
                 <th>Model</th>
                 <th className="num">Calls</th>
-                <th className="num">AIC</th>
+                {usd ? null : <th className="num">AIC</th>}
                 <th className="num">Input</th>
                 <th className="num">Output</th>
                 <th className="num">p50</th>
@@ -259,7 +280,7 @@ export const MetricsTab = ({
                 <tr key={x.model}>
                   <td className="mono">{x.model}</td>
                   <td className="num">{formatNumber(x.calls)}</td>
-                  <td className="num">{formatAic(x.nanoAiu / 1e9)}</td>
+                  {usd ? null : <td className="num">{formatAic(x.nanoAiu / 1e9)}</td>}
                   <td className="num">{formatCompact(x.tokens.input)}</td>
                   <td className="num">{formatCompact(x.tokens.output)}</td>
                   <td className="num">{formatDuration(x.latency.p50Ms)}</td>
@@ -303,11 +324,13 @@ export const MetricsTab = ({
           {data.llmLatency.count ? (
             <LatencyChart latency={data.llmLatency} />
           ) : (
-            <p className="muted">No model calls yet.</p>
+            <p className="muted">
+              {usd ? "Claude Code does not report model call latency." : "No model calls yet."}
+            </p>
           )}
         </section>
       </div>
-      <p className="faint mfoot">{AIC_NOTE}</p>
+      <p className="faint mfoot">{usd ? USD_NOTE : AIC_NOTE}</p>
     </div>
   );
 };
