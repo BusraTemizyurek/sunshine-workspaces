@@ -884,3 +884,43 @@ fn parses_the_agent_name() {
     assert_eq!(Agent::parse("claude"), Some(Agent::Claude));
     assert_eq!(Agent::parse("codex"), None);
 }
+
+#[tokio::test]
+async fn ships_only_the_claude_records_the_transcript_and_usage_need() {
+    let bin = fake_cli(
+        "claude-filter-bin",
+        "claude",
+        r#"f="$CLAUDE_CONFIG_DIR/projects/-work/$(echo "$@" | sed 's/.* //').jsonl"
+mkdir -p "$(dirname "$f")"
+printf '%s\n' '{"type":"api-request-blob","content":"system prompt"}' '{"type":"user","uuid":"u1"}' '{"type":"attachment"}' '{"type":"assistant","uuid":"a1"}' '{"type":"cost-state","totalCostUSD":0.02}' 'not json' >> "$f"
+echo ok"#,
+    );
+    let s = setup(
+        "claude-filter",
+        vec![message("m1", "one"), ok(json!({})), ok(json!({}))],
+        None,
+        Extra {
+            path: Some(bin),
+            agent: Agent::Claude,
+            ..Default::default()
+        },
+    )
+    .await;
+    s.host.step().await;
+    let events: Vec<Value> = s
+        .svc
+        .calls()
+        .iter()
+        .filter(|c| c.url.ends_with("/events"))
+        .map(|c| serde_json::from_str(&c.body).unwrap())
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0]["lines"],
+        json!([
+            r#"{"type":"user","uuid":"u1"}"#,
+            r#"{"type":"assistant","uuid":"a1"}"#,
+            r#"{"type":"cost-state","totalCostUSD":0.02}"#
+        ])
+    );
+}

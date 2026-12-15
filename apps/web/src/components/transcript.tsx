@@ -1,6 +1,6 @@
 import type { MessageStatus } from "@workspaces/contract";
 import { useState } from "react";
-import type { ChatItem, Live, ToolItem } from "../lib/transcript/view-model.js";
+import { type ChatItem, type Live, type ToolItem, WORKING } from "../lib/transcript/view-model.js";
 import { Icon } from "./icon.js";
 import { Markdown } from "./markdown.js";
 
@@ -235,7 +235,7 @@ export const Working = ({
           <span>
             {[
               ...(live?.path ?? []),
-              live?.text ?? "Copilot is working…",
+              live?.text ?? WORKING,
             ].join(" › ")}
           </span>
         )}

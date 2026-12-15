@@ -106,8 +106,8 @@ const SUMMARY_KEYS = [
 ];
 const SUMMARY_MAX = 140;
 const MAX_DEPTH = 16;
-export const WORKING = "Copilot is working…";
-export const NO_TRANSCRIPT = "Turn failed before Copilot produced a transcript.";
+export const WORKING = "The agent is working…";
+export const NO_TRANSCRIPT = "Turn failed before the agent produced a transcript.";
 
 const parseArgs = (args: string | undefined): Record<string, unknown> => {
   if (!args) {

@@ -866,3 +866,219 @@ describe("argSummary", () => {
     expect(argSummary("not json")).toBe("");
   });
 });
+
+describe("Claude session log", () => {
+  let u = 0;
+  /** A Claude Code session-log record, shaped like the CLI writes it. */
+  const rec = (type: string, fields: Record<string, unknown>) =>
+    JSON.stringify({
+      type,
+      uuid: `u${++u}`,
+      timestamp: new Date(Date.UTC(2026, 0, 1, 0, 1, u)).toISOString(),
+      sessionId: "s1",
+      ...fields,
+    });
+  const prompt = (text: string) =>
+    rec("user", {
+      message: {
+        role: "user",
+        content: text,
+      },
+    });
+  const assistant = (...content: Record<string, unknown>[]) =>
+    rec("assistant", {
+      message: {
+        role: "assistant",
+        model: "claude-sonnet-5-5",
+        content,
+      },
+    });
+  const toolResult = (id: string, content: unknown, isError = false) =>
+    rec("user", {
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: id,
+            content,
+            is_error: isError,
+          },
+        ],
+      },
+    });
+  const lines = () => [
+    turn("m1"),
+    prompt("Run whoami"),
+    assistant({
+      type: "thinking",
+      thinking: "I should run it.",
+    }),
+    assistant({
+      type: "tool_use",
+      id: "toolu_1",
+      name: "Bash",
+      input: {
+        command: "whoami",
+      },
+    }),
+    toolResult("toolu_1", "agent"),
+    assistant({
+      type: "text",
+      text: "You are agent.",
+    }),
+    rec("cost-state", {
+      totalCostUSD: 0.02,
+    }),
+  ];
+
+  it("maps prompts, thinking, tool calls, results and answers to entries", () => {
+    const norm = createNormalizer();
+    norm.push(lines());
+    const entries = norm.turns().at(-1)?.entries ?? [];
+    expect(
+      entries.map((e) => [
+        e.kind,
+        e.text,
+      ]),
+    ).toEqual([
+      [
+        "user",
+        "Run whoami",
+      ],
+      [
+        "assistant",
+        "",
+      ],
+      [
+        "tool_call",
+        "",
+      ],
+      [
+        "tool_result",
+        "agent",
+      ],
+      [
+        "assistant",
+        "You are agent.",
+      ],
+    ]);
+    expect(entries[1]).toMatchObject({
+      reasoning: "I should run it.",
+      model: "claude-sonnet-5-5",
+    });
+    expect(entries[2]).toMatchObject({
+      toolName: "Bash",
+      toolCallId: "toolu_1",
+      args: '{"command":"whoami"}',
+    });
+    expect(entries[3]).toMatchObject({
+      toolCallId: "toolu_1",
+      success: true,
+    });
+  });
+
+  it("pairs each tool call with its result in the view", () => {
+    const v = view(lines(), [
+      msg("m1", "done", {
+        answer: "You are agent.",
+      }),
+    ]);
+    expect(tools(v.items)).toMatchObject([
+      {
+        name: "Bash",
+        callId: "toolu_1",
+        result: {
+          text: "agent",
+        },
+      },
+    ]);
+    expect(v.items.filter((i) => i.kind === "assistant").at(-1)).toMatchObject({
+      text: "You are agent.",
+    });
+  });
+
+  it("ignores a record pushed twice and the CLI's own prompts", () => {
+    const norm = createNormalizer();
+    const once = prompt("hi");
+    norm.push([
+      once,
+      once,
+      rec("user", {
+        isMeta: true,
+        message: {
+          role: "user",
+          content: "<local-command-caveat>",
+        },
+      }),
+    ]);
+    expect(norm.entryCount()).toBe(1);
+  });
+
+  it("joins text blocks of a tool result and marks failed ones", () => {
+    const norm = createNormalizer();
+    norm.push([
+      toolResult(
+        "toolu_2",
+        [
+          {
+            type: "text",
+            text: "line 1",
+          },
+          {
+            type: "image",
+          },
+          {
+            type: "text",
+            text: "line 2",
+          },
+        ],
+        true,
+      ),
+    ]);
+    expect(norm.turns()[0]?.entries[0]).toMatchObject({
+      kind: "tool_result",
+      text: "line 1\nline 2",
+      success: false,
+    });
+  });
+
+  it("shows API errors and error-level system records as errors", () => {
+    const norm = createNormalizer();
+    norm.push([
+      rec("assistant", {
+        isApiErrorMessage: true,
+        message: {
+          role: "assistant",
+          model: "<synthetic>",
+          content: [
+            {
+              type: "text",
+              text: "API Error: 529 Overloaded",
+            },
+          ],
+        },
+      }),
+      rec("system", {
+        subtype: "api_error",
+        level: "error",
+        content: "Request failed, retrying",
+      }),
+    ]);
+    expect(
+      norm.turns()[0]?.entries.map((e) => [
+        e.kind,
+        e.text,
+      ]),
+    ).toEqual([
+      [
+        "error",
+        "API Error: 529 Overloaded",
+      ],
+      [
+        "error",
+        "Request failed, retrying",
+      ],
+    ]);
+  });
+});
