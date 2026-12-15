@@ -127,7 +127,8 @@ only creates, hibernates, resumes and destroys boxes; everything else
 - A namespace's `agent` picks the CLI: Copilot CLI (default) or Claude Code
   (`claude -p … --dangerously-skip-permissions`, `--session-id` then
   `--resume`, authenticated with a Claude subscription's OAuth token: the
-  namespace's `agent.token`, else the server's `CLAUDE_CODE_OAUTH_TOKEN`; the
+  namespace's `agent.token`, else the server's `CLAUDE_CODE_OAUTH_TOKEN`. The
+  box fetches it per running message, so it is never in the box env, and the
   host hands it to the CLI on a pipe, never in its env). The service passes
   the agent to the box as
   `WORKSPACES_AGENT`. Whichever CLI it is, the host (root) runs it as the

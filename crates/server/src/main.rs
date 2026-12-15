@@ -18,7 +18,7 @@ use ws_core::{
     create_core, start_expiry_loop, start_reaper_loop, Core, CoreDeps, Ctx, NamespaceDef,
     RuntimeFor, Store,
 };
-use ws_server::config::{no_secrets, parse_config, SecretRef};
+use ws_server::config::{default_agent_token, no_secrets, parse_config, SecretRef};
 use ws_server::login::Login;
 use ws_server::{build_app, build_internal_app, AppState, Web};
 use ws_store::{Backend, TranscriptStore};
@@ -324,18 +324,19 @@ async fn main() {
     let login = login(&auth, port).unwrap_or_else(|e| fail(&e));
 
     let mut box_env = BTreeMap::from([("WORKSPACES_URL".to_string(), internal_url.clone())]);
-    // Temporary: the box's agent auth (Copilot CLI, Claude Code) comes straight from the server env.
-    for name in [
-        "COPILOT_GITHUB_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "WORKSPACES_AGENT_CMD",
-    ] {
+    // Temporary: Copilot CLI's auth comes straight from the server env. Claude's
+    // token is handed out per message instead (below), so no box stores it.
+    for name in ["COPILOT_GITHUB_TOKEN", "WORKSPACES_AGENT_CMD"] {
         if let Some(v) = env(name).filter(|v| !v.is_empty()) {
             box_env.insert(name.into(), v);
         }
     }
 
-    let namespaces = load_namespaces().unwrap_or_else(|e| fail(&e));
+    let mut namespaces = load_namespaces().unwrap_or_else(|e| fail(&e));
+    default_agent_token(
+        &mut namespaces,
+        env("CLAUDE_CODE_OAUTH_TOKEN").filter(|v| !v.trim().is_empty()),
+    );
     if namespaces
         .iter()
         .any(|n| n.box_settings.kind == "aca-sandbox")

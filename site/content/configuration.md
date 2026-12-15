@@ -26,7 +26,7 @@ The server is configured in two places: **environment variables** for the proces
 | `WORKSPACES_INTERNAL_HOST` | unset                                                                  | When set, the internal (agent host) API gets its own listener on this address, for example the `docker0` address `172.17.0.1`. Otherwise it shares the public listener.               |
 | `WORKSPACES_INTERNAL_PORT` | public port, or public port + 1 when `WORKSPACES_INTERNAL_HOST` is set | Port of the internal listener.                                                                                                                                                        |
 | `COPILOT_GITHUB_TOKEN`     | unset                                                                  | Passed through to every box for Copilot CLI. Namespaces with `copilot.githubApp` don't use it.                                                                                        |
-| `CLAUDE_CODE_OAUTH_TOKEN`  | unset                                                                  | Passed to every box for Claude Code (from `claude setup-token`), unless its namespace has `agent.token`. The agent never gets it in its env.                                          |
+| `CLAUDE_CODE_OAUTH_TOKEN`  | unset                                                                  | Claude Code token (`claude setup-token`) for claude namespaces without `agent.token`. Boxes fetch it per message.                                                                     |
 | `WORKSPACES_AGENT_CMD`     | unset                                                                  | Passed through to every box: replaces the agent CLI with a shell snippet that gets the prompt as `$1`. For tests and development.                                                     |
 
 ### Storage
@@ -115,7 +115,7 @@ Names match `^[a-z0-9][a-z0-9-]{0,62}$`, and at least one namespace is required.
 | `init`              | unset                 | Shell command run once in each new box, in `/work`, before the first turn. Messages wait for it; 15-minute timeout.  |
 | `copilot.githubApp` | unset                 | Per-message GitHub App tokens; see [below](#github-app-tokens).                                                      |
 
-A `claude` agent can take its own token, so namespaces don't share the server's `CLAUDE_CODE_OAUTH_TOKEN`: `"agent": {"type": "claude", "token": {"file": "/run/secrets/claude-token"}}` (or `{"env": "VAR"}`). It is read once at startup, and boxes fetch it for each running message. The agent gets it on a pipe, never in its env.
+A `claude` agent can take its own token instead of the server's `CLAUDE_CODE_OAUTH_TOKEN`: `"agent": {"type": "claude", "token": {"file": "/run/secrets/claude-token"}}` (or `{"env": "VAR"}`). It is read once at startup. Either token is handed to a box only for a running message, never stored in its env or container settings, and the agent gets it on a pipe, never in its env.
 
 ### Box types
 

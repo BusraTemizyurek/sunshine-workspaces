@@ -9,9 +9,9 @@ This guide runs everything on one machine with Docker boxes. It takes about five
 ## Prerequisites
 
 - **Docker** (Docker Engine on Linux, or Docker Desktop). The server starts boxes as sibling containers through the Docker socket.
-- **An agent credential**, passed through to every box:
-  - Copilot CLI (the default agent): `COPILOT_GITHUB_TOKEN`, a GitHub token for an account with Copilot access.
-  - Claude Code: `CLAUDE_CODE_OAUTH_TOKEN`, created with `claude setup-token` (a Claude subscription).
+- **An agent credential** in the server's env:
+  - Copilot CLI (the default agent): `COPILOT_GITHUB_TOKEN`, a GitHub token for an account with Copilot access, passed through to every box.
+  - Claude Code: `CLAUDE_CODE_OAUTH_TOKEN`, created with `claude setup-token` (a Claude subscription). Boxes fetch it for each running message; it is never stored in a box.
 - `curl`, and optionally `jq`, to call the API.
 
 ## 1. Declare a namespace

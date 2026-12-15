@@ -117,9 +117,12 @@ Boxes call `/internal/v1/namespaces/{ns}/workspaces/{key}/…` with
   no-store`). `404` if the namespace has no `copilot.githubApp`, `409` if the
   message is not running, `503` if GitHub fails.
 - `GET messages/{id}/agent-token` returns `{token}`, the namespace's agent
-  token (`agent.token`, Claude Code's) for the running message
-  (`Cache-Control: no-store`). `404` if the namespace has none (the box then
-  uses its own `CLAUDE_CODE_OAUTH_TOKEN`), `409` if the message is not running.
+  token (Claude Code's: its `agent.token`, else the server's
+  `CLAUDE_CODE_OAUTH_TOKEN`) for the running message (`Cache-Control:
+  no-store`). `404` if there is none (the box then uses its own
+  `CLAUDE_CODE_OAUTH_TOKEN`, if its image sets one), `409` if the message is
+  not running. The server never puts a Claude token in a box's env, so no
+  container's settings hold one.
 - `GET init` claims the namespace's init command (see "Init command"):
   `{status:"running", command}` on the claim that starts it, `{status}`
   without `command` otherwise, `204` if the workspace has none.
