@@ -25,7 +25,7 @@ The server is configured in two places: **environment variables** for the proces
 | `WORKSPACES_INTERNAL_URL`  | `http://host.docker.internal:<internal port>`                          | The service URL as boxes reach it, passed to each box as `WORKSPACES_URL`. Must be a public `https` URL when any namespace uses `aca-sandbox`; the server refuses to start otherwise. |
 | `WORKSPACES_INTERNAL_HOST` | unset                                                                  | When set, the internal (agent host) API gets its own listener on this address, for example the `docker0` address `172.17.0.1`. Otherwise it shares the public listener.               |
 | `WORKSPACES_INTERNAL_PORT` | public port, or public port + 1 when `WORKSPACES_INTERNAL_HOST` is set | Port of the internal listener.                                                                                                                                                        |
-| `COPILOT_GITHUB_TOKEN`     | unset                                                                  | Passed through to every box for Copilot CLI. Namespaces with `copilot.githubApp` don't use it.                                                                                        |
+| `COPILOT_GITHUB_TOKEN`     | unset                                                                  | Passed to every box. Without `copilot.githubApp` it authenticates Copilot CLI, `git` (https github.com) and `gh` in the box. Namespaces with `copilot.githubApp` don't use it.        |
 | `CLAUDE_CODE_OAUTH_TOKEN`  | unset                                                                  | Claude Code token (`claude setup-token`) for claude namespaces without `agent.token`. Boxes fetch it per message.                                                                     |
 | `WORKSPACES_AGENT_CMD`     | unset                                                                  | Passed through to every box: replaces the agent CLI with a shell snippet that gets the prompt as `$1`. For tests and development.                                                     |
 
@@ -182,6 +182,10 @@ Azure Container Apps sandboxes (preview): hardware-isolated microVMs with memory
 #### `fake`
 
 In-memory boxes for development and tests. `image` is optional. No agent runs.
+
+### The shared token
+
+Without `copilot.githubApp`, boxes use `COPILOT_GITHUB_TOKEN` for Copilot, `git` (https github.com) and `gh`, handed over through an askpass script, a git credential helper and a `gh` shim, as with an App. It is the operator's token with all its scopes, shared by every such workspace, so agents can do anything it can. Prefer a fine-grained token limited to the repositories and permissions agents need, or configure a GitHub App. A namespace's App token takes precedence over it.
 
 ### GitHub App tokens
 

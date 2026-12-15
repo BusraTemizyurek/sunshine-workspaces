@@ -7,7 +7,9 @@ use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::sync::watch;
 
-use crate::credentials::{refresh_token, wipe_credentials, write_credentials, EnvChanges};
+use crate::credentials::{
+    refresh_token, wipe_credentials, write_credentials, EnvChanges, SHARED_TOKEN_ENV,
+};
 
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -929,20 +931,27 @@ impl AgentHost {
         }
     }
 
-    /// Fetches a GitHub App token from `token_path` and lays out `dir` with it,
-    /// refreshing it until `refresh` is triggered. Returns the env for the
-    /// process; empty when the namespace has no app.
+    /// Lays out `dir` with the process's GitHub token: the namespace's GitHub App
+    /// token from `token_path` (refreshed until `refresh` is triggered), else the
+    /// shared `COPILOT_GITHUB_TOKEN` the box inherited. Returns the env for the
+    /// process; empty when there is neither.
     async fn credentials(&self, token_path: &str, dir: &Path, refresh: &Stop) -> Res<EnvChanges> {
-        let Some(token) = self.github_token(token_path).await? else {
-            return Ok(vec![]);
+        let env_var = |name: &str| {
+            self.0
+                .opts
+                .base_env
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
         };
-        let path = self
-            .0
-            .opts
-            .base_env
-            .iter()
-            .find(|(k, _)| k == "PATH")
-            .map_or("", |(_, v)| v.as_str());
+        let (token, app) = match self.github_token(token_path).await? {
+            Some(token) => (token, true),
+            None => match env_var(SHARED_TOKEN_ENV).filter(|t| !t.is_empty()) {
+                Some(token) => (token.to_owned(), false),
+                None => return Ok(vec![]),
+            },
+        };
+        let path = env_var("PATH").unwrap_or("");
         let env = write_credentials(dir, &token, path).map_err(|e| e.to_string())?;
         // The agent user reads the token through the askpass and helper scripts.
         if let Ok(Some(u)) = &self.0.run_as {
@@ -951,6 +960,9 @@ impl AgentHost {
             } else {
                 chown_tree(dir, u, &[]).map_err(|e| e.to_string())?;
             }
+        }
+        if !app {
+            return Ok(env);
         }
         let (host, token_path, dir, refresh) = (
             self.clone(),

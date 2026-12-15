@@ -6,8 +6,11 @@ use std::path::{Component, Path, PathBuf};
 /// Env changes for the agent, in order; `None` unsets the variable.
 pub type EnvChanges = Vec<(String, Option<String>)>;
 
-/// Env vars that would otherwise override the token files; stripped in GitHub App mode.
-const TOKEN_ENV_VARS: [&str; 3] = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+/// The operator's token every box inherits; used when the namespace has no GitHub App.
+pub const SHARED_TOKEN_ENV: &str = "COPILOT_GITHUB_TOKEN";
+
+/// Env vars that would otherwise override the token files; stripped whenever credentials are written.
+const TOKEN_ENV_VARS: [&str; 3] = [SHARED_TOKEN_ENV, "GH_TOKEN", "GITHUB_TOKEN"];
 
 fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();

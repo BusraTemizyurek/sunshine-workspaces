@@ -141,7 +141,8 @@ only creates, hibernates, resumes and destroys boxes; everything else
   short-lived GitHub App installation token per message from the internal
   API (refreshed every 45 min, revoked when the message ends). The host hands
   it to Copilot CLI, git and `gh` through files, never env. Other namespaces
-  still get the server's `COPILOT_GITHUB_TOKEN` passed through. See
+  still get the server's `COPILOT_GITHUB_TOKEN` passed through, which the
+  host hands to Copilot CLI, git and `gh` through the same files. See
   "GitHub App tokens" in `workspaces-internal.md`.
 
 **Planned design.** Runs the real **Copilot CLI** inside the box, so the agent

@@ -201,11 +201,10 @@ messages and the agent fetches it.
   init/github-token` and lays out the same askpass/credential-helper/`gh` shim
   as for a turn, in a dir outside `/work` (given to the agent user), refreshed
   while the command runs and wiped before it posts the result. Without an app
-  the command inherits the box env, as turns do. Secrets are kept at parity with
+  it uses the shared `COPILOT_GITHUB_TOKEN` the same way, as turns do. Secrets are kept at parity with
   a Copilot turn on purpose: never the box token, never a Claude token (a
   Claude turn gets it on a pipe, init doesn't get it at all), and the same
-  `COPILOT_GITHUB_TOKEN` (or, with an app, the askpass/helper instead) a turn
-  gets.
+  askpass/helper/shim (App token, else the shared token) a turn gets.
 - Messages wait: `messages/next` returns `204` while init is pending or
   running. When it fails, queued messages and any sent later fail with
   `init failed: <error>`, and the workspace shows `init.error` and
@@ -235,8 +234,9 @@ success) best effort when the message finishes, however it finished. `fetch`
 is injected (`createCore({ fetch })`).
 
 The agent host asks for a token before each turn; `404` means the namespace
-has no app and it keeps the inherited `COPILOT_GITHUB_TOKEN`. Otherwise it
-writes a per-message dir (`$COPILOT_HOME/workspaces-credentials/<id>`, 0700)
+has no app. Precedence: the App token, else the shared `COPILOT_GITHUB_TOKEN`
+the box inherited (the operator's token, with its scopes), else nothing (the
+agent runs with the plain env). For either token it writes a per-message dir (`$COPILOT_HOME/workspaces-credentials/<id>`, 0700)
 with the token (0600), an askpass script (`exec cat -- <token file>`), and a
 `gh` shim, and starts the agent with:
 
@@ -253,7 +253,8 @@ with the token (0600), an askpass script (`exec cat -- <token file>`), and a
 
 While the turn runs the host refreshes the file every 45 min (write + atomic
 rename, only while the dir exists); a failed refresh retries after 30 s,
-doubling up to 5 min. The dir is removed when the turn ends.
+doubling up to 5 min (App tokens only; the shared token is not refreshed). The
+dir is removed when the turn ends.
 
 ## Re-attach after a restart
 

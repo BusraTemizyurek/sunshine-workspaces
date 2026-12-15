@@ -182,6 +182,8 @@ async fn setup(name: &str, script: Vec<Reply>, agent_cmd: Option<&str>, extra: E
     if let Some(p) = extra.passwd_file {
         opts.passwd_file = p;
     }
+    // Tests opt into the shared token; the runner's own must not leak in.
+    opts.base_env.retain(|(k, _)| k != "COPILOT_GITHUB_TOKEN");
     for (k, v) in extra.env {
         opts.base_env.retain(|(name, _)| name != k);
         opts.base_env.push((k.into(), v.into()));
@@ -506,19 +508,52 @@ async fn hands_the_agent_github_app_credentials_via_files_refreshes_and_removes_
 }
 
 #[tokio::test]
-async fn keeps_the_inherited_token_when_the_namespace_has_no_github_app() {
+async fn hands_the_shared_token_to_gh_and_git_when_the_namespace_has_no_github_app() {
+    let bin = fake_cli("shared-gh-bin", "gh", r#"echo "gh GH_TOKEN=$GH_TOKEN""#);
+    let cmd = [
+        r#"echo "env=[$COPILOT_GITHUB_TOKEN$GH_TOKEN$GITHUB_TOKEN]""#,
+        r#"echo "askpass=$("$CAPI_OAUTH_TOKEN_ASKPASS")""#,
+        "gh auth status",
+        r#"printf "protocol=https\nhost=github.com\n\n" | git credential fill"#,
+        r#"echo "dir=$(dirname "$GITHUB_ASKPASS")""#,
+    ]
+    .join("; ");
     let s = setup(
-        "no-app",
+        "shared-token",
         vec![message("m1", "hi"), ok(json!({}))],
-        Some(r#"echo "$COPILOT_GITHUB_TOKEN [$GITHUB_ASKPASS]""#),
+        Some(&cmd),
         Extra {
             env: vec![("COPILOT_GITHUB_TOKEN", "pat")],
+            path: Some(bin),
             ..Default::default()
         },
     )
     .await;
+    assert!(s.host.step().await);
+    let result = s.svc.result();
+    let answer = result["answer"].as_str().unwrap();
+    assert!(answer.contains("env=[]"), "{answer}");
+    assert!(answer.contains("askpass=pat"), "{answer}");
+    assert!(answer.contains("gh GH_TOKEN=pat"), "{answer}");
+    assert!(
+        answer.contains("username=x-access-token\npassword=pat"),
+        "{answer}"
+    );
+    let dir = answer.lines().find_map(|l| l.strip_prefix("dir=")).unwrap();
+    assert!(!Path::new(dir).exists());
+}
+
+#[tokio::test]
+async fn runs_without_credentials_when_there_is_neither_an_app_nor_a_shared_token() {
+    let s = setup(
+        "no-token",
+        vec![message("m1", "hi"), ok(json!({}))],
+        Some(r#"echo "[$GITHUB_ASKPASS]""#),
+        Extra::default(),
+    )
+    .await;
     s.host.step().await;
-    assert_eq!(s.svc.result(), json!({"answer": "pat []\n"}));
+    assert_eq!(s.svc.result(), json!({"answer": "[]\n"}));
 }
 
 #[test]
@@ -739,6 +774,31 @@ async fn hands_init_github_credentials_and_wipes_them_after() {
     assert!(std::fs::read_to_string(s.home.join("seen"))
         .unwrap()
         .contains("password=ghs_init"));
+    assert!(!creds.exists());
+    assert_eq!(s.svc.result(), json!({}));
+}
+
+#[tokio::test]
+async fn hands_init_the_shared_token_when_the_namespace_has_no_github_app() {
+    let creds = scratch("init-shared-dir").join("init");
+    let s = setup(
+        "init-shared",
+        vec![
+            init_claim("printf 'protocol=https\nhost=github.com\n\n' | git credential fill > seen; echo \"[$COPILOT_GITHUB_TOKEN]\" >> seen"),
+            ok(json!({})),
+            ok(json!({})),
+        ],
+        None,
+        Extra {
+            env: vec![("COPILOT_GITHUB_TOKEN", "pat")],
+            init_credentials_dir: Some(creds.clone()),
+            ..Extra::default()
+        },
+    )
+    .await;
+    s.host.init().await;
+    let seen = std::fs::read_to_string(s.home.join("seen")).unwrap();
+    assert!(seen.contains("password=pat\n[]"), "{seen}");
     assert!(!creds.exists());
     assert_eq!(s.svc.result(), json!({}));
 }
