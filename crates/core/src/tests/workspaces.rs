@@ -368,6 +368,22 @@ async fn box_created_on_create_destroyed_on_delete() {
 }
 
 #[tokio::test]
+async fn box_env_selects_the_namespace_agent() {
+    let rt = Arc::new(fake_runtime());
+    let mut claude = ns("team-a");
+    claude.agent = crate::AgentKind::Claude;
+    let core = core_with(&ManualClock::at(T0), vec![claude], Some(rt.clone()));
+    core.workspaces
+        .create(&ctx(), "team-a", "w", Default::default())
+        .await
+        .unwrap();
+    let boxes = rt.boxes();
+    let env = &boxes.values().next().unwrap().spec.env;
+    assert_eq!(env["WORKSPACES_AGENT"], "claude");
+    assert!(!env.contains_key("WORKSPACES_AGENT_USER"));
+}
+
+#[tokio::test]
 async fn box_failure_is_unavailable_and_persists_nothing() {
     let rt = Flaky::new();
     *rt.fail_create.lock().unwrap() = Some("docker down".into());

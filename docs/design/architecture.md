@@ -121,6 +121,14 @@ only creates, hibernates, resumes and destroys boxes; everything else
   byte offset (kept in a local file). The service redacts them and appends
   them to the workspace's session log after the turn marker it wrote on
   claim. The web UI renders that log as the transcript.
+- A namespace's `agent` picks the CLI: Copilot CLI (default) or Claude Code
+  (`claude -p … --dangerously-skip-permissions`, `--session-id` then
+  `--resume`, authenticated with a Claude subscription's
+  `CLAUDE_CODE_OAUTH_TOKEN`). The service passes it to the box as
+  `WORKSPACES_AGENT`. Whichever CLI it is, the host (root) runs it as the
+  image's non-root `agent` user, so the agent can't read the host's box
+  token. The web UI doesn't render Claude's session
+  log yet; it shows the turn's answer instead.
 - The service allows one running message per workspace and returns it again
   from `next`, so a restarted host resumes it.
 - Copilot auth: a namespace with `copilot.githubApp` in config gets a

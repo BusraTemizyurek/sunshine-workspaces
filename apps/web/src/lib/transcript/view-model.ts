@@ -607,6 +607,18 @@ export const buildView = (turns: readonly Turn[], messages: readonly Message[]):
         });
       }
     }
+    if (message?.status === "done" && message.answer && !built.entries.length) {
+      // No transcript the UI can read (a stand-in agent, or a CLI whose session log
+      // isn't normalized yet): show the answer the agent host posted.
+      turnItems.push({
+        kind: "assistant",
+        key: `${turn.index}:${CLOSING_SEQ}`,
+        cursor: cursorOf(turn.index, CLOSING_SEQ),
+        seq: CLOSING_SEQ,
+        text: message.answer,
+        ts: message.finishedAt ?? turn.ts ?? message.createdAt,
+      });
+    }
     if (message) {
       status = message.status;
       if (message.status === "running") {

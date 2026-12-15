@@ -700,6 +700,30 @@ describe("buildView", () => {
       });
     });
 
+    it("shows the posted answer of a done turn without a transcript", () => {
+      const v = view(
+        [],
+        [
+          msg("m1", "done", {
+            answer: "hello",
+          }),
+        ],
+      );
+      expect(kinds(v.items)).toEqual([
+        "turn",
+        "assistant",
+      ]);
+      expect(v.items[1]).toMatchObject({
+        text: "hello",
+      });
+      const logged = view(lines, [
+        msg("m1", "done", {
+          answer: "hello",
+        }),
+      ]);
+      expect(logged.items.some((i) => i.kind === "assistant" && i.text === "hello")).toBe(false);
+    });
+
     it("says a lost turn was lost, with or without a transcript", () => {
       const lost = msg("m1", "failed", {
         error: "lost: the agent stopped responding",

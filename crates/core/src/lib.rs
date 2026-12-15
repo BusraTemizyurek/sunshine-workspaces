@@ -28,7 +28,7 @@ pub mod usage;
 pub mod workspaces;
 
 pub use github::{Fetch, FetchRequest, FetchResponse, GithubAppDef, Installation};
-pub use namespaces::NamespaceDef;
+pub use namespaces::{AgentKind, NamespaceDef};
 pub use reaper::{start_expiry_loop, start_reaper_loop, Loop};
 pub use spans::{build_spans, EventSpan};
 pub use store::Store;

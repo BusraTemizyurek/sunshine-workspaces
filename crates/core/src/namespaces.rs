@@ -22,6 +22,34 @@ pub struct NamespaceDef {
     pub github_app: Option<GithubAppDef>,
     /// Shell command the agent host runs once in a new box, before the first message.
     pub init: Option<String>,
+    /// The agent CLI the namespace's boxes run.
+    pub agent: AgentKind,
+}
+
+/// The agent CLI a box runs for each message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentKind {
+    #[default]
+    Copilot,
+    Claude,
+}
+
+impl AgentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentKind::Copilot => "copilot",
+            AgentKind::Claude => "claude",
+        }
+    }
+
+    /// The box env that selects this agent. Empty for the default (Copilot), so
+    /// boxes of namespaces without `agent` get the same env as before.
+    pub fn box_env(self) -> Vec<(String, String)> {
+        if self == AgentKind::default() {
+            return vec![];
+        }
+        vec![("WORKSPACES_AGENT".into(), self.as_str().into())]
+    }
 }
 
 impl NamespaceDef {
@@ -34,6 +62,7 @@ impl NamespaceDef {
             box_settings,
             github_app: None,
             init: None,
+            agent: AgentKind::default(),
         }
     }
 }
