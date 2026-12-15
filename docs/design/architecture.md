@@ -189,8 +189,8 @@ same auth as other callers.
 ### 6. Telemetry and usage
 
 The service derives per-message usage (tokens, AI credits, premium requests,
-model and tool calls) from the Copilot session events the agent host already
-ships, and records every box operation (create, hibernate, resume) with its
+model and tool calls; USD cost for Claude Code) from the session events the
+agent host already ships, and records every box operation (create, hibernate, resume) with its
 duration. Both are stored with the workspace and served by
 `GET …/workspaces/{key}/metrics`; the Web UI reads only that. When
 `OTEL_EXPORTER_OTLP_ENDPOINT` is set, the service also exports traces

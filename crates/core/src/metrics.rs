@@ -8,7 +8,7 @@ use crate::namespace_metrics::namespace_metrics;
 use crate::store::{Store, WorkspaceListOptions};
 use crate::time::{iso, parse_f, Clock};
 use crate::types::{LifecycleEvent, LifecycleKind, Message, MessageStatus, TokenCounts};
-use crate::usage::{merge_models, merge_tools, round4};
+use crate::usage::{merge_models, merge_tools, round4, round_usd};
 use crate::{err, CoreResult, Ctx, Defs, ErrorKind};
 
 /// Count, true median and max of the durations of successful `kind` events.
@@ -149,6 +149,8 @@ fn build_workspace_metrics(
     let mut latency = empty_latency();
     let (mut models, mut tools) = (vec![], vec![]);
     let mut by_message = vec![];
+    // Claude Code only: the sum of the messages' API-equivalent cost.
+    let mut cost_usd: Option<f64> = None;
     for m in messages {
         let timings = m.timings.clone().unwrap_or_else(|| timings_of(m));
         match m.status {
@@ -164,6 +166,9 @@ fn build_workspace_metrics(
             aborted += if u.aborted { 1.0 } else { 0.0 };
             nano += u.nano_aiu;
             premium += u.premium_requests;
+            if let Some(c) = u.cost_usd {
+                cost_usd = Some(cost_usd.unwrap_or(0.0) + c);
+            }
             tokens = tokens.add(&u.tokens);
             llm += u.llm.calls;
             user += u.llm.user_calls;
@@ -219,7 +224,7 @@ fn build_workspace_metrics(
     } else {
         Value::Null
     };
-    json!({
+    let mut out = json!({
         "totals": {
             "messages": messages.len(),
             "done": done, "failed": failed, "active": active, "metered": metered, "aborted": aborted,
@@ -247,7 +252,11 @@ fn build_workspace_metrics(
             "runningMs": sum("running"),
             "hibernatedMs": sum("hibernated"),
         },
-    })
+    });
+    if let Some(c) = cost_usd {
+        out["totals"]["costUsd"] = json!(round_usd(c));
+    }
+    out
 }
 
 const PAGE: usize = 500;

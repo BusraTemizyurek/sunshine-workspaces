@@ -253,8 +253,8 @@ resume in the background; the `201` doesn't wait for it.
 }
 ```
 
-`usage` is computed from the message's Copilot session events when it
-finishes (see [telemetry.md](telemetry.md)):
+`usage` is computed from the message's session events (Copilot events or
+Claude Code records) when it finishes (see [telemetry.md](telemetry.md)):
 
 ```ts
 type MessageUsage = {
@@ -271,6 +271,9 @@ type MessageUsage = {
   errors: number;           // session.error + abort
   aborted: boolean;
   copilotVersion?: string;
+  costUsd?: number;         // Claude Code: this message's API-list-price cost in USD
+  sessionCostUsd?: number;  // Claude Code: the session's running total after this message
+  claudeVersion?: string;
 };
 // Histogram over 250, 500, 1000, 2000, 3000, 5000, 8000, 13000, 21000, 34000, 55000 ms and +Inf
 type Latency = { count; sumMs; minMs; maxMs; buckets: number[12]; p50Ms; p95Ms };
@@ -301,6 +304,7 @@ lifecycle events (never from a telemetry backend):
   totals: {
     messages; done; failed; active; metered; aborted;   // counts; metered = with usage
     aic; nanoAiu; premiumRequests; tokens: Tokens; cacheHitRate: number | null;
+    costUsd?: number;                                   // Claude Code: sum of the messages' costUsd
     llmCalls; userCalls; agentCalls; toolCalls; toolFailures; subagents; errors;
     activeMs; wallMs; queueMs;                          // sums of the message timings
   };

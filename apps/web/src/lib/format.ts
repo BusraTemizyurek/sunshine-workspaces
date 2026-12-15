@@ -231,6 +231,23 @@ export const formatAic = (aic: number | undefined) => {
   return en.format(Math.round(aic));
 };
 
+/** US dollars: $0, <$0.01, $0.03, $12.40, $1,240. */
+export const formatUsd = (usd: number | undefined) => {
+  if (usd === undefined || !Number.isFinite(usd)) {
+    return "—";
+  }
+  if (usd === 0) {
+    return "$0";
+  }
+  if (usd < 0.01) {
+    return "<$0.01";
+  }
+  if (usd < 1000) {
+    return `$${usd.toFixed(2)}`;
+  }
+  return `$${en.format(Math.round(usd))}`;
+};
+
 /** 950, 4.2k, 181k, 1.2M. */
 export const formatCompact = (n: number | undefined) => {
   if (n === undefined || !Number.isFinite(n)) {
@@ -286,3 +303,6 @@ export const formatStatPair = (s: {
 
 export const AIC_NOTE =
   "AI credits as reported by Copilot (1 AIC = 10⁹ nano AIU). No currency conversion is shown.";
+
+export const USD_NOTE =
+  "Cost as reported by Claude Code: the API list price of the tokens used. A Claude subscription is not billed per token.";

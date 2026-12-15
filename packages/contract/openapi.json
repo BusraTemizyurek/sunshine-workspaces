@@ -1991,6 +1991,9 @@
               "premiumRequests": {
                 "type": "number"
               },
+              "costUsd": {
+                "type": "number"
+              },
               "tokens": {
                 "type": "object",
                 "properties": {
@@ -2417,6 +2420,15 @@
                       "type": "boolean"
                     },
                     "copilotVersion": {
+                      "type": "string"
+                    },
+                    "costUsd": {
+                      "type": "number"
+                    },
+                    "sessionCostUsd": {
+                      "type": "number"
+                    },
+                    "claudeVersion": {
                       "type": "string"
                     }
                   },
@@ -3219,6 +3231,15 @@
                 "type": "boolean"
               },
               "copilotVersion": {
+                "type": "string"
+              },
+              "costUsd": {
+                "type": "number"
+              },
+              "sessionCostUsd": {
+                "type": "number"
+              },
+              "claudeVersion": {
                 "type": "string"
               }
             },
