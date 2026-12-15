@@ -3,7 +3,7 @@
 # Node stays: Copilot CLI runs on it.
 FROM node:24-slim
 
-ARG GH_VERSION=2.106.1
+ARG GH_VERSION=2.107.0
 
 # git, GitHub CLI from GitHub's official apt repo (pinned) and Azure CLI from
 # Microsoft's. az bundles Python and certifi; certifi's bundle is symlinked to
