@@ -144,6 +144,7 @@ struct Extra {
     github_tokens: Vec<&'static str>,
     credentials_dir: Option<PathBuf>,
     init_credentials_dir: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
     agent: Agent,
     agent_user: Option<&'static str>,
     passwd_file: Option<PathBuf>,
@@ -172,6 +173,9 @@ async fn setup(name: &str, script: Vec<Reply>, agent_cmd: Option<&str>, extra: E
     opts.init_credentials_dir = extra
         .init_credentials_dir
         .unwrap_or_else(|| home.with_file_name(format!("{name}-init-credentials")));
+    if extra.state_dir.is_some() {
+        opts.state_dir = extra.state_dir;
+    }
     opts.agent = extra.agent;
     opts.agent_user = extra.agent_user.map(str::to_owned);
     opts.claude_token = extra.claude_token.map(str::to_owned);
@@ -1105,4 +1109,32 @@ async fn fails_init_when_the_agent_user_does_not_exist() {
         s.svc.result(),
         json!({"error": "agent user 'agent' does not exist in the box"})
     );
+}
+
+#[tokio::test]
+async fn keeps_its_state_out_of_the_work_dir() {
+    let state = scratch("state-out-state");
+    let s = setup(
+        "state-out",
+        vec![
+            init_claim("touch mine"),
+            ok(json!({})),
+            message("m1", "one"),
+            ok(json!({})),
+        ],
+        Some("echo ok"),
+        Extra {
+            state_dir: Some(state.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    s.host.init().await;
+    s.host.step().await;
+    let last = s.svc.calls().last().unwrap().clone();
+    assert!(last.url.ends_with("/m1/result"));
+    assert_eq!(last.body, json!({"answer": "ok\n"}).to_string());
+    assert!(state.join("init.json").exists());
+    assert!(!s.home.join(".ws").exists());
+    assert!(s.home.join("mine").exists());
 }

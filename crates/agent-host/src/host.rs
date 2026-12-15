@@ -107,7 +107,8 @@ pub struct HostOptions {
     /// Where the session marker lives (COPILOT_HOME).
     pub copilot_home: PathBuf,
     pub work_dir: PathBuf,
-    /// The host's own state (turn marker, events offset). Defaults to `<work_dir>/.ws`.
+    /// The host's own state (turn marker, events offset, init result). `main`
+    /// sets `/var/lib/workspaces` for a root host; defaults to `<work_dir>/.ws`.
     pub state_dir: Option<PathBuf>,
     pub wait_seconds: u64,
     pub ship_interval: Duration,

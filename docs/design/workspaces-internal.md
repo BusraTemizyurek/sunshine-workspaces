@@ -141,6 +141,30 @@ Boxes call `/internal/v1/namespaces/{ns}/workspaces/{key}/…` with
   `DELETE hibernate-hold` lifts it. While held, the hibernate API is a `409`
   with the reason and the reaper skips the workspace.
 
+
+## Box layout
+
+Everything Workspaces itself keeps in a box is outside `/work`, so `/work` is
+only the user's working tree (the init clone): `git status` stays clean and an
+agent can't commit Workspaces' files.
+
+| Path | Owner | What |
+| --- | --- | --- |
+| `/work` | `agent` | Working dir of init and every turn. Nothing else. |
+| `/home/agent/.copilot` (`COPILOT_HOME`) | `agent` | Copilot session state, the session-started marker and per-message credentials. |
+| `/home/agent/.claude` (`CLAUDE_CONFIG_DIR`) | `agent` | Claude Code config and session logs. |
+| `/var/lib/workspaces` (`WORKSPACES_STATE_DIR`) | root | Agent host state: `current.json`, `events-offset`, `init.json`. |
+
+No box type has a dedicated persisted mount: Docker hibernate keeps the whole
+container filesystem and ACA snapshots the whole disk (and memory), so these
+dirs survive hibernate/resume exactly like `/work`. That is why they can move
+out without restructuring `/work` (e.g. into `/work/repo`), which would change
+every namespace's `init` and the agent's cwd. The image sets the agent paths
+(`ENV`); the host picks `/var/lib/workspaces` when it runs as root. Boxes
+created before this layout keep their own image's env and host, so they keep
+the old `/work/.copilot`, `/work/.claude-config` and `/work/.ws` until they are
+recreated; nothing migrates.
+
 ## Init command
 
 A namespace may declare `init`, one shell command run once per workspace when
@@ -160,18 +184,17 @@ messages and the agent fetches it.
 - `/work` is also where Copilot runs, so clone into `.` and Copilot picks up
   the repo's `AGENTS.md`, custom agents, skills and MCP config. With several
   repos, put the main one in `.` and the others in subfolders or `../`. The
-  host writes nothing to `/work` before the command (its state dir is
-  `/work/.ws`, written after), so `git clone <url> .` works.
+  host writes nothing to `/work`, before or after the command (see "Box
+  layout"), so `git clone <url> .` works and the checkout stays clean.
 - User: init runs exactly like a turn: as the image's non-root `agent` user
   (same uid/gid, no supplementary groups, the user's `HOME`, `USER` and
   `LOGNAME`), with the same env, cwd `/work`. So caches and config it writes
   (`~/.cargo`, `~/.npm`, pnpm store, `~/.gitconfig`) are the agent's, files it
   creates in `/work` are the agent's, and later turns don't hit git's "dubious
   ownership". Before the command the host gives `/work` and, if it already
-  exists, the agent's config dir (`COPILOT_HOME`/`CLAUDE_CONFIG_DIR`, e.g.
-  `/work/.copilot` from the image) to the user, recursively, without creating
-  anything. What is in `/work` before init is only what the image put there;
-  on a fresh default image it is empty. A box without the user fails init
+  exists, the agent's config dir (`COPILOT_HOME`/`CLAUDE_CONFIG_DIR`) to the
+  user, recursively, without creating anything. What is in `/work` before init
+  is only what the image put there; on a fresh default image it is empty. A box without the user fails init
   (`agent user 'agent' does not exist in the box`) rather than running it as
   root.
 - Credentials: with `copilot.githubApp`, the host fetches `GET
@@ -191,7 +214,7 @@ messages and the agent fetches it.
   restarts mid-init gets `{status:"running"}` and fails it with `lost: the
   agent host restarted during init` instead of running it again (the command
   may have half-run). A host that finished but couldn't report keeps the
-  result in `/work/.ws/init.json` and re-posts it. The service's state is the
+  result in `/var/lib/workspaces/init.json` and re-posts it. The service's state is the
   source of truth.
 - Timeout: fixed at 15 minutes; the host kills the command's process group.
   The reaper fails an init still running 15 minutes plus the lost-message
@@ -243,12 +266,12 @@ Nothing about a turn is kept in service memory; it is all in the store.
   every 30 s (`WORKSPACES_REAPER_INTERVAL_MS`, `WORKSPACES_LOST_AFTER_MS`). It
   only scans namespaces in config, and every write is an etag CAS, so many
   processes can sweep at once.
-- **Agent host restart.** The host writes `/work/.ws/current.json`
+- **Agent host restart.** The host writes `/var/lib/workspaces/current.json`
   (`{messageId}`) before it starts a turn and removes it once the result is
   posted. When `messages/next` re-delivers that same running message after a
   restart, the agent for it is gone, so the host ships any remaining events and
   posts `lost: the agent host restarted during the turn` instead of running
-  the prompt again, then carries on. The events offset (`/work/.ws/events-offset`)
+  the prompt again, then carries on. The events offset (`/var/lib/workspaces/events-offset`)
   is on disk too, so shipping resumes where it stopped. A restart between the
   claim and writing `current.json` re-runs the prompt.
 - **Service restart.** The host's long-poll, events and result posts retry
@@ -324,7 +347,7 @@ when the current state began.
 - **Docker** (`snapshot: "disk"`): hibernate is `docker stop`; the container
   and its filesystem stay and the ref is unchanged. Resume is `docker start`
   on the same container, which reruns its command (the agent host). The
-  Copilot session (`/work/.copilot`) and the host's state (`/work/.ws`,
+  Copilot session (`/home/agent/.copilot`) and the host's state (`/var/lib/workspaces`,
   including `current.json`) are in the container filesystem, so `--resume`
   continues the same conversation and an in-flight turn is still marked lost.
   Destroy removes the container.

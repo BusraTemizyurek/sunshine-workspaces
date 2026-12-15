@@ -119,7 +119,7 @@ A `claude` agent can take its own token instead of the server's `CLAUDE_CODE_OAU
 
 ### Init command
 
-`init` runs with `sh -c` in `/work` as the same non-root `agent` user, `HOME`, env and secrets as a Copilot turn (never the box token or a Claude token; with a GitHub App, the same askpass and credential helper). Tools it installs into `~` (`cargo`, `npm`, `pnpm`, git config) land in the agent's home, and files it creates in `/work` are the agent's, so turns can use them. Before it runs, `/work` holds only what the image put there (empty for the default image; it may hold `.copilot` or `.claude-config`), and it is all given to the agent user, so `git clone <url> .` works. If it fails or runs past 15 minutes, every message fails with `init failed: …`.
+`init` runs with `sh -c` in `/work` as the same non-root `agent` user, `HOME`, env and secrets as a Copilot turn (never the box token or a Claude token; with a GitHub App, the same askpass and credential helper). Tools it installs into `~` (`cargo`, `npm`, `pnpm`, git config) land in the agent's home, and files it creates in `/work` are the agent's, so turns can use them. Before it runs, `/work` holds only what the image put there (empty for the default image; Workspaces keeps its own state outside `/work`), and it is all given to the agent user, so `git clone <url> .` works. If it fails or runs past 15 minutes, every message fails with `init failed: …`.
 
 Messages sent while init runs wait for it:
 

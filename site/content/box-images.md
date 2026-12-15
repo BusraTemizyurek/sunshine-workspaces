@@ -13,7 +13,7 @@ A namespace's `box.image` is the image every new box of that namespace starts fr
 - `node:24-slim` as the base, and git,
 - a pinned GitHub CLI (`gh`),
 - a pinned Copilot CLI,
-- a pinned Claude Code (`claude`), with `CLAUDE_CONFIG_DIR=/work/.claude-config` (so a project's own `/work/.claude` stays its own) and `DISABLE_AUTOUPDATER=1`,
+- a pinned Claude Code (`claude`), with `CLAUDE_CONFIG_DIR=/home/agent/.claude` and `DISABLE_AUTOUPDATER=1`,
 - the static agent host at `/opt/workspaces/agent-host`, as `CMD`,
 - a non-root `agent` user that every turn runs as.
 
@@ -67,7 +67,7 @@ Requirements for a custom image:
 
 ## Install at box start instead
 
-A namespace's `init` command runs once in each new box before the first turn, in `/work`, as the `agent` user with its `HOME` (like a turn), so what it installs into `~` and creates in `/work` is the agent's. Before it runs, `/work` holds only what the image put there (e.g. `.copilot`), already given to `agent`. It is simpler than a custom image for small additions, but runs for every new box:
+A namespace's `init` command runs once in each new box before the first turn, in `/work`, as the `agent` user with its `HOME` (like a turn), so what it installs into `~` and creates in `/work` is the agent's. Before it runs, `/work` holds only what the image put there (nothing in the default image), already given to `agent`. Workspaces keeps its own state out of `/work` (`COPILOT_HOME=/home/agent/.copilot`, `CLAUDE_CONFIG_DIR=/home/agent/.claude`, the agent host's state in `/var/lib/workspaces`), so the checkout's `git status` stays clean. Custom images should keep those paths outside `/work` too. It is simpler than a custom image for small additions, but runs for every new box:
 
 ```json
 {

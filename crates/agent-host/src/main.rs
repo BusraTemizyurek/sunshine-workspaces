@@ -20,6 +20,10 @@ fn required(name: &str) -> String {
 /// Where the box's env (with its token) was written before start; see `box-aca`.
 const ENV_FILE: &str = "/etc/workspaces/box.env";
 
+/// The host's state when it runs as root (every box): outside `/work`, on the
+/// same container filesystem, so it survives hibernate like the work dir.
+const STATE_DIR: &str = "/var/lib/workspaces";
+
 #[tokio::main]
 async fn main() {
     // The env is loaded, so the file only leaks the token (e.g. into a snapshot).
@@ -65,9 +69,16 @@ async fn main() {
     });
     // The agent never runs as root: a root host hands every turn to the agent user.
     // SAFETY: plain syscall.
-    if unsafe { libc::geteuid() } == 0 {
+    let root = unsafe { libc::geteuid() } == 0;
+    if root {
         opts.agent_user = Some(AGENT_USER.into());
     }
+    // The host's own state stays out of the work dir (the user's checkout).
+    opts.state_dir = std::env::var("WORKSPACES_STATE_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| root.then(|| PathBuf::from(STATE_DIR)));
     opts.claude_token = claude_token;
     opts.claude_config = std::env::var("CLAUDE_CONFIG_DIR")
         .ok()

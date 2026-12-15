@@ -26,11 +26,12 @@ RUN npm i -g @github/copilot@1.0.122 @anthropic-ai/claude-code@2.1.347 && npm ca
 # CLI) via NODE_USE_SYSTEM_CA/NODE_EXTRA_CA_CERTS, OpenSSL-based tools via
 # SSL_CERT_FILE, Python (requests/certifi) via REQUESTS_CA_BUNDLE. git, curl and gh already use the system store; the agent
 # host reads it at startup (rustls native roots).
-# Claude Code keeps its config and session logs in CLAUDE_CONFIG_DIR, next to
-# Copilot's (not /work/.claude, which is a project's own Claude settings).
-ENV COPILOT_HOME=/work/.copilot \
+# Copilot's and Claude Code's config and session logs live in the agent user's
+# home, out of /work (the user's checkout), on the same container filesystem so
+# they survive hibernate. The host's own state is /var/lib/workspaces.
+ENV COPILOT_HOME=/home/agent/.copilot \
   COPILOT_AUTO_UPDATE=false \
-  CLAUDE_CONFIG_DIR=/work/.claude-config \
+  CLAUDE_CONFIG_DIR=/home/agent/.claude \
   DISABLE_AUTOUPDATER=1 \
   SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
   NODE_USE_SYSTEM_CA=1 \
