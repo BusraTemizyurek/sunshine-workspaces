@@ -1,17 +1,36 @@
 name: CI
 
+# One pipeline, each thing built once:
+#   web     -> checks + builds the web UI (uploaded; the server embeds it)
+#   rust    -> checks + tests, then the static musl binaries (amd64, arm64)
+#   image   -> both images from those binaries. PRs: build only (amd64).
+#              Main/tags: multi-arch, pushed to GHCR.
+#   release -> main/tags: tag + GitHub Release with the same binaries.
+# Every push to main is a release: the highest v0.x.y tag with patch+1
+# (v0.1.0 if none). A manually pushed v0.N.0 tag (minor bump) releases itself.
+
 on:
   pull_request:
   push:
     branches: [main]
+    tags: ["v*.*.*"]
+
+# Pushes to main and tags share one group so releases run one at a time and
+# never compute the same version.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
   web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -24,8 +43,15 @@ jobs:
       - run: git diff --exit-code -- packages/contract/openapi.json
       - run: pnpm exec vitest run
       - run: pnpm knip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: apps/web/dist/public
+          retention-days: 7
 
   rust:
+    name: rust (test + build binaries)
+    needs: web
     runs-on: ubuntu-latest
     services:
       azurite:
@@ -35,34 +61,190 @@ jobs:
           - 10002:10002
     env:
       WORKSPACES_TEST_AZURE_CONNECTION_STRING: UseDevelopmentStorage=true
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: v
+        name: Compute version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tags=$(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/||')
+          release=false
+          if [[ "$EVENT" == pull_request ]]; then
+            version=$(.github/scripts/next-version.sh <<<"$tags")
+          elif [[ "$REF_TYPE" == tag ]]; then
+            version=$REF_NAME
+            release=true
+          else
+            # A tag already on this commit (manual push) wins; it's released by its own run.
+            existing=$(git ls-remote --tags origin 'v*' | awk -v sha="$GITHUB_SHA" '$1 == sha {sub(/.*refs\/tags\//, "", $2); sub(/\^\{\}$/, "", $2); print $2}' | grep -E '^v0\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)
+            if [[ -n "$existing" ]]; then
+              version=$existing
+            else
+              version=$(.github/scripts/next-version.sh <<<"$tags")
+              release=true
+            fi
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "release=$release" >>"$GITHUB_OUTPUT"
+          echo "::notice::version $version (release: $release)"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-          targets: x86_64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      # The server embeds the web UI built by the web job.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      # The server embeds the built web UI.
-      - run: pnpm install --frozen-lockfile && pnpm -r build
-      - run: cargo build --release --target x86_64-unknown-linux-musl -p ws-server
-      - run: cargo build --profile release-small --target x86_64-unknown-linux-musl -p ws-agent-host
-      - name: Check static binaries and report sizes
+          name: web
+          path: apps/web/dist/public
+      # Zig is the C cross-compiler/linker for the C deps (bundled SQLite, mimalloc).
+      - run: pip install ziglang==0.17.1 cargo-zigbuild==0.25.0
+      - name: Build static binaries
+        env:
+          WORKSPACES_VERSION: ${{ steps.v.outputs.version }}
         run: |
-          echo "| Binary | Size (bytes) | file |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          for f in target/x86_64-unknown-linux-musl/release/workspaces-server target/x86_64-unknown-linux-musl/release-small/agent-host; do
-            info=$(file -b "$f")
-            echo "$f: $info"
-            echo "$info" | grep -q "static" || { echo "::error::$f is not static"; exit 1; }
-            ldd "$f" 2>&1 | grep -Eq "not a dynamic executable|statically linked" || { echo "::error::$f has dynamic deps"; exit 1; }
-            echo "| $(basename "$f") | $(stat -c %s "$f") | ${info%%,*}, static |" >> "$GITHUB_STEP_SUMMARY"
+          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            cargo zigbuild --release --target "$t" -p ws-server
+            cargo zigbuild --profile release-small --target "$t" -p ws-agent-host
           done
+      - name: Stage and check static binaries
+        run: |
+          echo "| Binary | Size (bytes) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          for pair in amd64:x86_64 arm64:aarch64; do
+            arch=${pair%%:*} target=${pair#*:}-unknown-linux-musl
+            mkdir -p "dist/$arch"
+            cp "target/$target/release/workspaces-server" "target/$target/release-small/agent-host" "dist/$arch/"
+            for f in dist/$arch/*; do
+              info=$(file -b "$f")
+              echo "$f: $info"
+              echo "$info" | grep -q "statically linked" || { echo "::error::$f is not static"; exit 1; }
+              if readelf -l "$f" | grep -q INTERP; then echo "::error::$f has an interpreter"; exit 1; fi
+              echo "| $f | $(stat -c %s "$f") |" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries
+          path: dist
+          retention-days: 7
+
+  image:
+    name: ${{ github.event_name == 'pull_request' && 'build' || 'publish' }} image (${{ matrix.image }})
+    needs: rust
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - image: workspaces-server
+            dockerfile: images/server/Dockerfile
+            binary: workspaces-server
+            title: Workspaces Service
+          - image: workspaces-box
+            dockerfile: images/default/Dockerfile
+            binary: agent-host
+            title: Workspaces default box
+    env:
+      PUBLISH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: dist
+      # Context: <arch>/<binary>; the Dockerfiles pick theirs by TARGETARCH.
+      - name: Prepare build context
+        run: |
+          for arch in amd64 arm64; do
+            mkdir -p "ctx/$arch"
+            cp "dist/$arch/${{ matrix.binary }}" "ctx/$arch/"
+          done
+      # PRs build amd64 only, so they skip QEMU.
+      - if: env.PUBLISH == 'true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # 0.x: v0.1.0 -> 0.1.0, 0.1, latest. No bare-major tag.
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}},value=${{ needs.rust.outputs.version }},enable=${{ env.PUBLISH }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.rust.outputs.version }},enable=${{ env.PUBLISH }}
+            type=raw,value=latest,enable=${{ env.PUBLISH }}
+          flavor: latest=false
+          labels: |
+            org.opencontainers.image.title=${{ matrix.title }}
+            org.opencontainers.image.licenses=MIT
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ctx
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ env.PUBLISH == 'true' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          provenance: mode=max
+          sbom: true
+
+  release:
+    if: needs.rust.outputs.release == 'true'
+    needs: [rust, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: dist
+      - name: Rename and checksum
+        run: |
+          mkdir release
+          for arch in amd64 arm64; do
+            for bin in workspaces-server agent-host; do
+              cp "dist/$arch/$bin" "release/$bin-linux-$arch"
+            done
+          done
+          cd release && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.rust.outputs.version }}
+        run: |
+          # Main: create the tag; the API refuses (422) if it already exists.
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+          elif gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::release $TAG already exists; skipping"
+            exit 0
+          fi
+          prerelease=()
+          [[ "$TAG" == *-* ]] && prerelease=(--prerelease)
+          gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag "${prerelease[@]}"

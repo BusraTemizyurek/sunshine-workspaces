@@ -206,7 +206,12 @@ async fn main() {
     let telemetry = start_telemetry(TelemetryOptions {
         endpoint: env("OTEL_EXPORTER_OTLP_ENDPOINT"),
         service_name: Some(env("OTEL_SERVICE_NAME").unwrap_or_else(|| "workspaces".into())),
-        service_version: Some(env!("CARGO_PKG_VERSION").into()),
+        // Set by CI from the release tag; local builds report the Cargo version.
+        service_version: Some(
+            option_env!("WORKSPACES_VERSION")
+                .unwrap_or(env!("CARGO_PKG_VERSION"))
+                .into(),
+        ),
     })
     .unwrap_or_else(|e| {
         log(Level::Warn, &format!("telemetry disabled: {e}"), Map::new());

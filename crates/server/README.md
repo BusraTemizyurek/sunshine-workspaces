@@ -2,7 +2,7 @@
 
 HTTP server for the Workspaces Service, binary `workspaces-server`. A thin axum layer around `ws-core`: routes, request validation, mapping core errors to problem+json. `src/main.rs` is the composition root: it reads config and wires dependencies. Request validation errors reproduce zod's output byte for byte (`zod.rs`), so the web UI and `packages/contract` see the same shapes.
 
-Run with `pnpm server` (`cargo run -p ws-server --bin workspaces-server`). The release binary embeds the built web UI (`apps/web/dist/public`, via rust-embed), so it is a single-file distribution; build the web first (`pnpm -r build`). `pnpm build` produces a fully static `x86_64-unknown-linux-musl` binary (mimalloc allocator on musl, bundled SQLite, rustls); `images/server/Dockerfile` (`pnpm server:image`) ships it FROM scratch. CI (`.github/workflows/publish.yml`) cross-compiles it for `x86_64` and `aarch64` musl with `cargo zigbuild` and publishes the multi-arch image `ghcr.io/altinokdarici/workspaces-server` and release binaries; see "Self-hosting" in the root README.
+Run with `pnpm server` (`cargo run -p ws-server --bin workspaces-server`). The release binary embeds the built web UI (`apps/web/dist/public`, via rust-embed), so it is a single-file distribution; build the web first (`pnpm -r build`). `pnpm build` produces a fully static `x86_64-unknown-linux-musl` binary (mimalloc allocator on musl, bundled SQLite, rustls); `images/server/Dockerfile` (`pnpm server:image`) ships it FROM scratch. CI (`.github/workflows/ci.yml`) cross-compiles it for `x86_64` and `aarch64` musl with `cargo zigbuild` and publishes the multi-arch image `ghcr.io/altinokdarici/workspaces-server` and release binaries; see "Self-hosting" in the root README.
 
 ## OpenAPI
 
