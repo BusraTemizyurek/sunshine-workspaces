@@ -1,5 +1,5 @@
 import { LATENCY_BOUNDS_MS, type Latency } from "@workspaces/contract";
-import { formatAic, formatDuration } from "../lib/format.js";
+import { formatAic, formatDuration, formatUsd } from "../lib/format.js";
 
 export type Part = {
   value: number;
@@ -139,6 +139,7 @@ export type DailyPoint = {
   workspaces: number;
   aic: number;
   failed: number;
+  costUsd?: number | undefined;
 };
 
 const niceMax = (n: number) => {
@@ -163,15 +164,20 @@ const shortDate = (date: string) =>
     timeZone: "UTC",
   });
 
-/** AIC bars (left axis), messages line (right axis) and a red dot under days with failures. */
-export const DailyChart = ({ days }: { days: DailyPoint[] }) => {
+/**
+ * Cost bars (left axis; AI credits, or USD with `usd`), messages line (right axis)
+ * and a red dot under days with failures.
+ */
+export const DailyChart = ({ days, usd = false }: { days: DailyPoint[]; usd?: boolean }) => {
+  const cost = (d: DailyPoint) => (usd ? (d.costUsd ?? 0) : d.aic);
+  const fmt = usd ? formatUsd : formatAic;
   const w = 640;
   const h = 160;
   const left = 40;
   const right = 36;
   const top = 8;
   const plotW = w - left - right;
-  const aicMax = niceMax(Math.max(0, ...days.map((d) => d.aic)));
+  const aicMax = niceMax(Math.max(0, ...days.map(cost)));
   const msgMax = niceMax(Math.max(0, ...days.map((d) => d.messages)));
   const slot = plotW / Math.max(1, days.length);
   const y = (v: number, max: number) => top + h - (v / max) * h;
@@ -184,7 +190,7 @@ export const DailyChart = ({ days }: { days: DailyPoint[] }) => {
       className="daily"
       viewBox={`0 0 ${w} ${h + top + 34}`}
       role="img"
-      aria-label={`Daily AI credits and messages over ${days.length} days`}
+      aria-label={`Daily ${usd ? "cost" : "AI credits"} and messages over ${days.length} days`}
     >
       {[
         0,
@@ -196,7 +202,7 @@ export const DailyChart = ({ days }: { days: DailyPoint[] }) => {
         <g key={f}>
           <line className="grid" x1={left} x2={w - right} y1={y(f, 1)} y2={y(f, 1)} />
           <text className="hist-axis" x={left - 6} y={y(f, 1) + 4} textAnchor="end">
-            {formatAic(aicMax * f)}
+            {fmt(aicMax * f)}
           </text>
           <text className="hist-axis" x={w - right + 6} y={y(f, 1) + 4}>
             {Number((msgMax * f).toFixed(1))}
@@ -205,13 +211,13 @@ export const DailyChart = ({ days }: { days: DailyPoint[] }) => {
       ))}
       {days.map((d, i) => {
         const x = left + slot * i;
-        const bh = (d.aic / aicMax) * h;
+        const bh = (cost(d) / aicMax) * h;
         const label =
           i === 0 || i === days.length - 1 || (i % every === 0 && days.length - 1 - i >= every / 2);
         return (
           <g key={d.date}>
             <title>
-              {`${shortDate(d.date)}: ${formatAic(d.aic)} AIC · ${d.messages} messages · ${d.workspaces} workspaces · ${d.failed} failed`}
+              {`${shortDate(d.date)}: ${usd ? fmt(cost(d)) : `${fmt(cost(d))} AIC`} · ${d.messages} messages · ${d.workspaces} workspaces · ${d.failed} failed`}
             </title>
             <rect className="hover" x={x} y={top} width={slot} height={h} />
             <rect

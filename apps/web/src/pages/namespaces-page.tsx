@@ -6,7 +6,7 @@ import { Link } from "../components/link.js";
 import { RangePicker } from "../components/range-picker.js";
 import { SkeletonRows } from "../components/skeleton-rows.js";
 import { usePoll } from "../hooks/use-poll.js";
-import { formatAic, formatCompact, formatNumber, formatPercent } from "../lib/format.js";
+import { formatAic, formatCompact, formatNumber, formatPercent, formatUsd } from "../lib/format.js";
 
 type Row = {
   ns: Namespace;
@@ -53,7 +53,7 @@ export const NamespacesPage = ({ days }: { days: number }) => {
               <th className="num">Running</th>
               <th className="num">Hibernated</th>
               <th className="num">Messages</th>
-              <th className="num">AIC</th>
+              <th className="num">Cost</th>
               <th className="num">Premium req.</th>
               <th className="num">Tokens</th>
               <th className="num">Success</th>
@@ -74,9 +74,17 @@ export const NamespacesPage = ({ days }: { days: number }) => {
                 <td className="num">{m ? formatNumber(m.workspaces.running) : "—"}</td>
                 <td className="num">{m ? formatNumber(m.workspaces.hibernated) : "—"}</td>
                 <td className="num">{m ? formatNumber(m.totals.messages) : "—"}</td>
-                <td className="num">{m?.totals.metered ? formatAic(m.totals.aic) : "—"}</td>
                 <td className="num">
-                  {m?.totals.metered ? formatNumber(m.totals.premiumRequests) : "—"}
+                  {m?.totals.costUsd !== undefined
+                    ? formatUsd(m.totals.costUsd)
+                    : m?.totals.metered
+                      ? `${formatAic(m.totals.aic)} AIC`
+                      : "—"}
+                </td>
+                <td className="num">
+                  {m?.totals.metered && m.totals.costUsd === undefined
+                    ? formatNumber(m.totals.premiumRequests)
+                    : "—"}
                 </td>
                 <td className="num">
                   {m?.totals.metered

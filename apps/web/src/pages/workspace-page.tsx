@@ -14,7 +14,7 @@ import { SkeletonRows } from "../components/skeleton-rows.js";
 import { Stat } from "../components/stat.js";
 import { useLocation } from "../hooks/use-location.js";
 import { useMetrics } from "../hooks/use-metrics.js";
-import { formatAic, formatDuration, isTransient, shortRelative } from "../lib/format.js";
+import { formatAic, formatDuration, formatUsd, isTransient, shortRelative } from "../lib/format.js";
 import { href, navigate, setParams } from "../lib/router.js";
 
 type Tab = "conversation" | "metrics";
@@ -307,7 +307,11 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
           <span>{metrics.data.totals.messages} messages</span>
           <span className="sep">·</span>
           <span>
-            {metrics.data.totals.metered ? `${formatAic(metrics.data.totals.aic)} AIC` : "— AIC"}
+            {metrics.data.totals.costUsd !== undefined
+              ? formatUsd(metrics.data.totals.costUsd)
+              : metrics.data.totals.metered
+                ? `${formatAic(metrics.data.totals.aic)} AIC`
+                : "— AIC"}
           </span>
           <span className="sep">·</span>
           <span>{formatDuration(metrics.data.totals.activeMs)} active</span>

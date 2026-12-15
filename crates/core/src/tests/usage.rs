@@ -338,3 +338,72 @@ fn claude_cost_is_the_increase_of_the_session_total() {
     // A lower total means the session started over.
     assert_eq!(claude_cost(0.005, [0.03].into_iter()), 0.005);
 }
+
+#[test]
+fn build_spans_reads_claude_records() {
+    use crate::spans::SpanKind;
+    let usage = json!({ "input_tokens": 4, "output_tokens": 20, "cache_read_input_tokens": 300 });
+    let spans = build_spans(&[
+        json!({ "type": "user", "timestamp": "2026-01-01T00:00:00Z",
+            "message": { "role": "user", "content": "hi" } }),
+        claude_assistant(
+            "msg_1",
+            "2026-01-01T00:00:02Z",
+            json!({ "type": "tool_use", "id": "t1", "name": "Bash", "input": {} }),
+            usage.clone(),
+        ),
+        claude_result("t1", "2026-01-01T00:00:05Z", true),
+        claude_assistant(
+            "msg_2",
+            "2026-01-01T00:00:06Z",
+            json!({ "type": "tool_use", "id": "t2", "name": "Task",
+                "input": { "subagent_type": "explorer" } }),
+            usage.clone(),
+        ),
+    ]);
+    let got: Vec<_> = spans
+        .iter()
+        .map(|s| (s.kind, s.name.as_str(), s.start_ms, s.end_ms, s.ok))
+        .collect();
+    let t = |s: &str| parse_f(s);
+    assert_eq!(
+        got,
+        [
+            // The first call starts when the prompt was written.
+            (
+                SpanKind::Chat,
+                "chat claude-sonnet-5-5",
+                t("2026-01-01T00:00:00Z"),
+                t("2026-01-01T00:00:02Z"),
+                true
+            ),
+            (
+                SpanKind::Tool,
+                "execute_tool Bash",
+                t("2026-01-01T00:00:02Z"),
+                t("2026-01-01T00:00:05Z"),
+                false
+            ),
+            (
+                SpanKind::Chat,
+                "chat claude-sonnet-5-5",
+                t("2026-01-01T00:00:05Z"),
+                t("2026-01-01T00:00:06Z"),
+                true
+            ),
+            // Never answered: ends at the last record, not ok.
+            (
+                SpanKind::Subagent,
+                "invoke_agent Task",
+                t("2026-01-01T00:00:06Z"),
+                t("2026-01-01T00:00:06Z"),
+                false
+            ),
+        ]
+    );
+    assert_eq!(
+        spans[0].attributes["gen_ai.usage.input_tokens"],
+        json!(304.0)
+    );
+    assert_eq!(spans[3].attributes["gen_ai.agent.name"], json!("explorer"));
+}

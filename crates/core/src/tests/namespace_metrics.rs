@@ -497,3 +497,63 @@ async fn backfill_counts_old_messages_once() {
     let got = namespace_metrics(&store, "ns", 30, now()).await.unwrap();
     assert_eq!(norm(&got), norm(&reference(&data(), 30, now())));
 }
+
+#[tokio::test]
+async fn sums_claude_cost_when_messages_have_one() {
+    let costed = |id: &str, at: &str, cost: f64| {
+        let mut m = message(id, at, MessageStatus::Done);
+        let mut u = usage(0.0, "Bash");
+        u.cost_usd = Some(cost);
+        m.usage = Some(u);
+        m
+    };
+    let data = vec![
+        (
+            workspace("a", WorkspaceState::Ready),
+            vec![
+                costed("a1", "2026-03-09T08:00:00Z", 0.0291),
+                costed("a2", "2026-03-10T08:00:00Z", 0.0064),
+            ],
+        ),
+        (
+            workspace("b", WorkspaceState::Ready),
+            vec![costed("b1", "2026-03-10T09:00:00Z", 0.5)],
+        ),
+    ];
+    let m = norm(
+        &namespace_metrics(&incremental(&data).await, "ns", 7, now())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(m["totals"]["costUsd"], json!(0.5355));
+    assert_eq!(m["totals"]["aic"], json!(0));
+    let daily: Vec<_> = m["daily"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["costUsd"].clone())
+        .collect();
+    assert_eq!(&daily[5..], [json!(0.0291), json!(0.5064)]);
+    assert_eq!(
+        m["byWorkspace"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| (w["key"].clone(), w["costUsd"].clone()))
+            .collect::<Vec<_>>(),
+        [(json!("b"), json!(0.5)), (json!("a"), json!(0.0355))]
+    );
+    assert_eq!(m["perWorkspace"]["costUsd"]["count"], json!(2));
+    assert_eq!(m["perWorkspace"]["costUsd"]["max"], json!(0.5));
+}
+
+#[tokio::test]
+async fn leaves_cost_out_without_claude_messages() {
+    let m = namespace_metrics(&incremental(&data()).await, "ns", 7, now())
+        .await
+        .unwrap();
+    assert!(m["totals"].get("costUsd").is_none());
+    assert!(m["perWorkspace"].get("costUsd").is_none());
+    assert!(m["daily"][0].get("costUsd").is_none());
+    assert!(m["byWorkspace"][0].get("costUsd").is_none());
+}

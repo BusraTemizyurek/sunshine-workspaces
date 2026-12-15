@@ -21,7 +21,9 @@ import {
   formatDuration,
   formatNumber,
   formatPercent,
+  formatUsd,
   shortRelative,
+  USD_NOTE,
 } from "../lib/format.js";
 import { href } from "../lib/router.js";
 
@@ -53,7 +55,15 @@ const day = (iso: string) =>
     timeZone: "UTC",
   });
 
-const CostPerWorkspace = ({ d, m }: { d: Distribution; m: NamespaceMetrics }) => {
+const CostPerWorkspace = ({
+  d,
+  m,
+  format,
+}: {
+  d: Distribution;
+  m: NamespaceMetrics;
+  format: (n: number) => string;
+}) => {
   const rows = [
     [
       "Average",
@@ -86,7 +96,7 @@ const CostPerWorkspace = ({ d, m }: { d: Distribution; m: NamespaceMetrics }) =>
                 <tr key={label}>
                   <td>{label}</td>
                   <td className="num">
-                    {formatAic(v)} AIC
+                    {format(v)}
                     <Bar value={v} max={d.max} className={i >= 2 ? "seg-1" : "seg-0"} />
                   </td>
                 </tr>
@@ -166,6 +176,8 @@ export const NamespacePage = ({ name, days }: { name: string; days: number }) =>
   }
   const { ns, metrics: m, workspaces, more } = load.data;
   const t = m.totals;
+  // Claude Code namespaces report a USD cost instead of AI credits.
+  const usd = t.costUsd !== undefined;
   const usage = new Map(
     m.byWorkspace.map((w) => [
       w.key,
@@ -216,16 +228,26 @@ export const NamespacePage = ({ name, days }: { name: string; days: number }) =>
       {load.error ? <Banner>Refresh failed: {load.error}</Banner> : null}
       <div className="metrics">
         <div className="stats">
-          <Stat
-            label="AI credits"
-            value={t.metered ? formatAic(t.aic) : "—"}
-            sub={`${formatAic(m.perWorkspace.aic.avg)} avg per metered workspace`}
-          />
-          <Stat
-            label="Premium requests"
-            value={formatNumber(t.premiumRequests)}
-            sub={`${per(t.premiumRequests, m.perWorkspace.aic.count).toFixed(1)} avg per workspace`}
-          />
+          {usd ? (
+            <Stat
+              label="Cost (USD)"
+              value={formatUsd(t.costUsd)}
+              sub={`${formatUsd(m.perWorkspace.costUsd?.avg)} avg per workspace`}
+            />
+          ) : (
+            <>
+              <Stat
+                label="AI credits"
+                value={t.metered ? formatAic(t.aic) : "—"}
+                sub={`${formatAic(m.perWorkspace.aic.avg)} avg per metered workspace`}
+              />
+              <Stat
+                label="Premium requests"
+                value={formatNumber(t.premiumRequests)}
+                sub={`${per(t.premiumRequests, m.perWorkspace.aic.count).toFixed(1)} avg per workspace`}
+              />
+            </>
+          )}
           <Stat
             label="Active workspaces"
             value={formatNumber(t.workspaces)}
@@ -280,10 +302,10 @@ export const NamespacePage = ({ name, days }: { name: string; days: number }) =>
               <h3>Daily trend</h3>
               <span className="muted">Last {days} days</span>
             </header>
-            <DailyChart days={m.daily} />
+            <DailyChart days={m.daily} usd={usd} />
             <ul className="legend">
               <li>
-                <span className="sw seg-0" /> AIC
+                <span className="sw seg-0" /> {usd ? "Cost (USD)" : "AIC"}
               </li>
               <li>
                 <span className="sw msg-sw" /> Messages
@@ -293,7 +315,11 @@ export const NamespacePage = ({ name, days }: { name: string; days: number }) =>
               </li>
             </ul>
           </section>
-          <CostPerWorkspace d={m.perWorkspace.aic} m={m} />
+          {usd && m.perWorkspace.costUsd ? (
+            <CostPerWorkspace d={m.perWorkspace.costUsd} m={m} format={formatUsd} />
+          ) : (
+            <CostPerWorkspace d={m.perWorkspace.aic} m={m} format={(v) => `${formatAic(v)} AIC`} />
+          )}
         </div>
 
         <section className="card mpanel">
@@ -313,7 +339,7 @@ export const NamespacePage = ({ name, days }: { name: string; days: number }) =>
                     <th>State</th>
                     <th className="num">Messages</th>
                     <th className="num">Failed</th>
-                    <th className="num">AIC</th>
+                    <th className="num">{usd ? "Cost" : "AIC"}</th>
                     <th className="num">Tokens</th>
                     <th className="num">Last active</th>
                   </tr>
@@ -333,7 +359,9 @@ export const NamespacePage = ({ name, days }: { name: string; days: number }) =>
                         <td className={`num${u?.failed ? " tone-fail" : ""}`}>
                           {u ? formatNumber(u.failed) : "—"}
                         </td>
-                        <td className="num">{u ? formatAic(u.aic) : "—"}</td>
+                        <td className="num">
+                          {u ? (usd ? formatUsd(u.costUsd) : formatAic(u.aic)) : "—"}
+                        </td>
                         <td className="num">{u ? formatCompact(u.tokens) : "—"}</td>
                         <td className="num" title={w.lastActiveAt}>
                           {shortRelative(w.lastActiveAt)}
@@ -365,7 +393,7 @@ export const NamespacePage = ({ name, days }: { name: string; days: number }) =>
                   <tr>
                     <th>Model</th>
                     <th className="num">Calls</th>
-                    <th className="num">AIC</th>
+                    {usd ? null : <th className="num">AIC</th>}
                     <th className="num">Tokens</th>
                   </tr>
                 </thead>
@@ -374,7 +402,7 @@ export const NamespacePage = ({ name, days }: { name: string; days: number }) =>
                     <tr key={x.model}>
                       <td className="mono">{x.model}</td>
                       <td className="num">{formatNumber(x.calls)}</td>
-                      <td className="num">{formatAic(x.nanoAiu / 1e9)}</td>
+                      {usd ? null : <td className="num">{formatAic(x.nanoAiu / 1e9)}</td>}
                       <td className="num">{formatCompact(x.tokens.input + x.tokens.output)}</td>
                     </tr>
                   ))}
@@ -444,7 +472,7 @@ export const NamespacePage = ({ name, days }: { name: string; days: number }) =>
           </section>
           <Config ns={ns} />
         </div>
-        <p className="faint mfoot">{AIC_NOTE}</p>
+        <p className="faint mfoot">{usd ? USD_NOTE : AIC_NOTE}</p>
       </div>
     </>
   );
