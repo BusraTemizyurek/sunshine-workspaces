@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api-client.js";
 import { href, onLinkClick } from "../lib/router.js";
 import { shyHeader } from "../lib/shy-header.js";
-import { Link } from "./link.js";
 import { NamespacePicker } from "./namespace-picker.js";
 import { ThemeToggle } from "./theme-toggle.js";
 
@@ -20,9 +19,6 @@ export const TopBar = ({ ns, section }: { ns: string; section: "workspaces" | "n
   return (
     <header className="topbar" ref={ref}>
       <div className="topbar-inner">
-        <Link to={href("/", ns)} className="brand">
-          <span className="brand-name">Workspaces</span>
-        </Link>
         <nav className="topnav" aria-label="Sections">
           <a
             href={href("/", ns)}
