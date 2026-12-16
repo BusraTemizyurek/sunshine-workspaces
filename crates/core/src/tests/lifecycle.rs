@@ -140,7 +140,7 @@ async fn hibernates_to_snapshot_and_resumes() {
     ]
     .map(|(k, t)| (k.as_str().to_string(), t.as_str().to_string(), true));
     assert_eq!(events, want);
-    e.core.workspaces.delete(&ctx(), "n", "w").await.unwrap();
+    e.core.workspaces.terminate(&ctx(), "n", "w").await.unwrap();
     e.core.lifecycle.settle().await;
     assert_eq!(e.rt.inner.snapshots().len(), 0);
 }

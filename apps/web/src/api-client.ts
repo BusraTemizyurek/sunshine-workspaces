@@ -104,7 +104,7 @@ export const api = {
   hibernateWorkspace: (ns: string, key: string) =>
     request<Workspace>("POST", `${ws(ns, key)}/hibernate`),
   resumeWorkspace: (ns: string, key: string) => request<Workspace>("POST", `${ws(ns, key)}/resume`),
-  deleteWorkspace: (ns: string, key: string) => request<unknown>("DELETE", ws(ns, key)),
+  terminateWorkspace: (ns: string, key: string) => request<Workspace>("DELETE", ws(ns, key)),
   listMessages: (ns: string, key: string) => request<MessageList>("GET", `${ws(ns, key)}/messages`),
   sendMessage: (ns: string, key: string, text: string) =>
     request<Message>("POST", `${ws(ns, key)}/messages`, {

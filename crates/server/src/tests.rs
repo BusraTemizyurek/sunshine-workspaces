@@ -336,7 +336,7 @@ async fn rolls_up_namespace_metrics() {
 }
 
 #[tokio::test]
-async fn delete_returns_204_then_404() {
+async fn delete_terminates_then_conflicts() {
     let app = make();
     post(&app, "/api/v1/namespaces/team-a/workspaces/w", None).await;
     let res = send(
@@ -347,13 +347,23 @@ async fn delete_returns_204_then_404() {
         None,
     )
     .await;
-    assert_eq!(res.status, 204);
-    assert_eq!(res.headers["content-type"], "text/plain; charset=UTF-8");
+    assert_eq!(res.status, 200);
+    matches(&res.json(), &json!({"key": "w", "state": "terminated"}));
+    let msg = post(
+        &app,
+        "/api/v1/namespaces/team-a/workspaces/w/messages",
+        Some(json!({"text": "late"})),
+    )
+    .await;
+    assert_eq!(msg.status, 409);
+    assert_eq!(msg.headers["content-type"], "application/problem+json");
+    let again = post(&app, "/api/v1/namespaces/team-a/workspaces/w", None).await;
+    assert_eq!(again.status, 409);
     assert_eq!(
         send(
             &app,
             "DELETE",
-            "/api/v1/namespaces/team-a/workspaces/w",
+            "/api/v1/namespaces/team-a/workspaces/missing",
             None,
             None
         )
@@ -740,7 +750,7 @@ async fn validates_agent_bodies() {
 }
 
 #[tokio::test]
-async fn deletes_messages_with_the_workspace() {
+async fn keeps_messages_after_terminate() {
     let s = setup().await;
     post(
         &s.app,
@@ -756,11 +766,13 @@ async fn deletes_messages_with_the_workspace() {
         None,
     )
     .await;
-    post(&s.app, "/api/v1/namespaces/default/workspaces/w", None).await;
     let list = get(&s.app, "/api/v1/namespaces/default/workspaces/w/messages")
         .await
         .json();
-    assert_eq!(list["items"], json!([]));
+    matches(
+        &list["items"][0],
+        &json!({"text": "one", "status": "cancelled"}),
+    );
 }
 
 #[test]

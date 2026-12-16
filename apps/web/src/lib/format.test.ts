@@ -34,7 +34,8 @@ describe("stateTone / pollDelay", () => {
     expect(stateTone("creating")).toBe("running");
     expect(stateTone("hibernated")).toBe("queued");
     expect(stateTone("failed")).toBe("fail");
-    expect(stateTone("deleting")).toBe("warn");
+    expect(stateTone("terminating")).toBe("warn");
+    expect(stateTone("terminated")).toBe("dropped");
   });
   it("polls faster while anything is in flight", () => {
     expect(
@@ -90,7 +91,7 @@ describe("dotVariant", () => {
   it("picks a dot shape per state", () => {
     expect(dotVariant("running")).toBe("live");
     expect(dotVariant("hibernated")).toBe("hollow");
-    expect(dotVariant("deleting")).toBe("closed");
+    expect(dotVariant("terminated")).toBe("closed");
     expect(dotVariant("ready")).toBe("solid");
   });
 });

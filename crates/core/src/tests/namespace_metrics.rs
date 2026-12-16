@@ -172,7 +172,7 @@ fn reference(data: &Data, days: i64, now: i64) -> Value {
                 Some("hibernated")
             }
             WorkspaceState::Failed => Some("failed"),
-            WorkspaceState::Deleting => None,
+            WorkspaceState::Terminating | WorkspaceState::Terminated => None,
             _ => Some("running"),
         };
         if let Some(g) = group {

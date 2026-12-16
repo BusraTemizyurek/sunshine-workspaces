@@ -15,7 +15,7 @@ import { Stat } from "../components/stat.js";
 import { useLocation } from "../hooks/use-location.js";
 import { useMetrics } from "../hooks/use-metrics.js";
 import { formatAic, formatDuration, formatUsd, isTransient, shortRelative } from "../lib/format.js";
-import { href, navigate, setParams } from "../lib/router.js";
+import { href, setParams } from "../lib/router.js";
 
 type Tab = "conversation" | "metrics";
 const TABS: Tab[] = [
@@ -28,6 +28,7 @@ const messageTone: Record<MessageStatus, string> = {
   running: "running",
   done: "ok",
   failed: "fail",
+  cancelled: "dropped",
 };
 
 const initTone: Record<InitStatus, string> = {
@@ -167,15 +168,24 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
   }
 
   const { w } = load;
-  const onDelete = async () => {
-    if (!confirm(`Delete workspace "${w.key}"? Its box is destroyed.`)) {
+  const ended = w.state === "terminating" || w.state === "terminated";
+  const onTerminate = async () => {
+    if (
+      !confirm(
+        `Terminate workspace "${w.key}"? Its messages are cancelled and its box is destroyed; history is kept.`,
+      )
+    ) {
       return;
     }
     try {
-      await api.deleteWorkspace(ns, w.key);
-      navigate(href("/", ns));
+      const updated = await api.terminateWorkspace(ns, w.key);
+      setNotice("");
+      setLoad({
+        kind: "ok",
+        w: updated,
+      });
     } catch (e) {
-      setNotice(`Delete failed: ${errorText(e)}`);
+      setNotice(`Terminate failed: ${errorText(e)}`);
     }
   };
 
@@ -222,7 +232,7 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
             </span>
           ) : null}
           <div className="spacer" />
-          {editing ? null : (
+          {editing || ended ? null : (
             <button type="button" className="btn" onClick={() => setEditing(true)}>
               Edit
             </button>
@@ -237,9 +247,11 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
               Resume
             </button>
           ) : null}
-          <button type="button" className="btn danger" onClick={onDelete}>
-            Delete
-          </button>
+          {ended ? null : (
+            <button type="button" className="btn danger" onClick={onTerminate}>
+              Terminate
+            </button>
+          )}
         </div>
         <p className="subline">
           Namespace {ns}
@@ -353,6 +365,7 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
           ns={ns}
           wsKey={w.key}
           waking={w.state === "resuming" || w.state === "hibernated"}
+          ended={ended}
           onStatus={setStatus}
         />
       </div>

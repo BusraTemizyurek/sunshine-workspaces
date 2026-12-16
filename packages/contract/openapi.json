@@ -237,8 +237,9 @@
                 "hibernating",
                 "hibernated",
                 "resuming",
-                "deleting",
-                "failed"
+                "terminating",
+                "failed",
+                "terminated"
               ]
             }
           },
@@ -568,8 +569,8 @@
         }
       },
       "delete": {
-        "operationId": "deleteWorkspace",
-        "summary": "Delete a workspace",
+        "operationId": "terminateWorkspace",
+        "summary": "Terminate a workspace: cancel its messages and destroy its box, keeping its record",
         "parameters": [
           {
             "name": "ns",
@@ -591,8 +592,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "No content"
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            }
           },
           "404": {
             "description": "Not found",
@@ -1736,8 +1744,9 @@
                     "hibernating",
                     "hibernated",
                     "resuming",
-                    "deleting",
-                    "failed"
+                    "terminating",
+                    "failed",
+                    "terminated"
                   ]
                 },
                 "messages": {
@@ -1828,8 +1837,9 @@
               "hibernating",
               "hibernated",
               "resuming",
-              "deleting",
-              "failed"
+              "terminating",
+              "failed",
+              "terminated"
             ]
           },
           "image": {
@@ -1937,8 +1947,9 @@
                     "hibernating",
                     "hibernated",
                     "resuming",
-                    "deleting",
-                    "failed"
+                    "terminating",
+                    "failed",
+                    "terminated"
                   ]
                 },
                 "labels": {
@@ -2148,7 +2159,8 @@
                     "queued",
                     "running",
                     "done",
-                    "failed"
+                    "failed",
+                    "cancelled"
                   ]
                 },
                 "createdAt": {
@@ -2742,6 +2754,7 @@
                         "create",
                         "hibernate",
                         "resume",
+                        "terminate",
                         "delete"
                       ]
                     },
@@ -2752,7 +2765,8 @@
                         "idle",
                         "message",
                         "retry",
-                        "expiry"
+                        "expiry",
+                        "retention"
                       ]
                     },
                     "startedAt": {
@@ -2953,7 +2967,8 @@
               "queued",
               "running",
               "done",
-              "failed"
+              "failed",
+              "cancelled"
             ]
           },
           "answer": {

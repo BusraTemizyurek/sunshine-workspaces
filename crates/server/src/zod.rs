@@ -670,15 +670,16 @@ pub fn list_query(q: &Query) -> Result<ws_core::namespaces::ListQuery, Issues> {
     }
 }
 
-const STATES: [&str; 8] = [
+const STATES: [&str; 9] = [
     "creating",
     "ready",
     "running",
     "hibernating",
     "hibernated",
     "resuming",
-    "deleting",
+    "terminating",
     "failed",
+    "terminated",
 ];
 
 /// `WorkspaceListQuery`, with `label` from every `label=` parameter.

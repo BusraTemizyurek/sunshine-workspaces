@@ -226,6 +226,9 @@ impl Messages {
         let Some(w) = self.store().get_workspace(ns, key).await? else {
             return err(ErrorKind::NotFound, format!("Workspace '{key}' not found"));
         };
+        if w.value.state.is_ended() {
+            return err(ErrorKind::Conflict, terminated_conflict(key));
+        }
         let at = (self.0.now)();
         let mut m = Message {
             id: new_id(at),
@@ -251,14 +254,27 @@ impl Messages {
         if !self.store().create_message(ns, key, &m).await? {
             return err(ErrorKind::Conflict, "Message id collision; retry");
         }
-        // Changes the workspace etag, so a concurrent idle-hibernate check can't miss this message.
-        touch(self.store(), &self.0.now, ns, key).await?;
+        // Changes the workspace etag, so a concurrent idle-hibernate check or
+        // terminate can't miss this message.
+        let touched = touch(self.store(), &self.0.now, ns, key).await?;
+        if touched.is_none_or(|t| t.state.is_ended()) {
+            // Terminated meanwhile: the terminate may not have seen this message.
+            self.cancel(ns, key, &m.id).await?;
+            return err(ErrorKind::Conflict, terminated_conflict(key));
+        }
         if init_failed {
             self.finished(ns, key, &m, &[]);
         } else if let Some(f) = &self.0.on_queued {
             f(ns, key);
         }
         Ok(m.wire())
+    }
+
+    async fn cancel(&self, ns: &str, key: &str, id: &str) -> CoreResult<()> {
+        if let Some(m) = cancel_message(self.store(), &self.0.now, ns, key, id).await? {
+            self.finished(ns, key, &m, &[]);
+        }
+        Ok(())
     }
 
     pub async fn list(&self, _ctx: &Ctx, ns: &str, key: &str) -> CoreResult<MessageList> {
@@ -659,8 +675,10 @@ impl Messages {
                 ..init
             });
             // Finishing init is activity: it pushes out idle hibernate and expiry.
-            next.last_active_at = self.now_iso();
-            next.expires_at = crate::lifecycle::expires_at(&next.last_active_at, &next.ttl);
+            if !next.state.is_ended() {
+                next.last_active_at = self.now_iso();
+                next.expires_at = crate::lifecycle::expires_at(&next.last_active_at, &next.ttl);
+            }
             if !self.store().update_workspace(ns, &next, &w.etag).await? {
                 continue;
             }
@@ -742,6 +760,36 @@ fn init_status_str(s: InitStatus) -> &'static str {
         InitStatus::Running => "running",
         InitStatus::Done => "done",
         InitStatus::Failed => "failed",
+    }
+}
+
+fn terminated_conflict(key: &str) -> String {
+    format!("Workspace '{key}' is terminated")
+}
+
+/// Ends a queued or running message as `cancelled`; a no-op once it has finished.
+pub(crate) async fn cancel_message(
+    store: &crate::store::Store,
+    now: &crate::time::Clock,
+    ns: &str,
+    key: &str,
+    id: &str,
+) -> CoreResult<Option<Message>> {
+    loop {
+        let Some(existing) = store.get_message(ns, key, id).await? else {
+            return Ok(None);
+        };
+        if existing.value.status.is_finished() {
+            return Ok(None);
+        }
+        let mut m = existing.value;
+        m.status = MessageStatus::Cancelled;
+        m.error = Some("Workspace terminated".into());
+        m.finished_at = Some(iso(now()));
+        m.timings = Some(timings_of(&m));
+        if store.update_message(ns, key, &m, &existing.etag).await? {
+            return Ok(Some(m));
+        }
     }
 }
 

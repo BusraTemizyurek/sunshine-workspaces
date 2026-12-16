@@ -127,7 +127,7 @@ pub fn start_reaper_loop(reaper: Reaper, interval: Duration, log: Option<Log>) -
     })
 }
 
-/// Deletes expired workspaces now and then every `interval` until stopped.
+/// Terminates expired workspaces (and removes terminated ones past retention) now and then every `interval` until stopped.
 pub fn start_expiry_loop(workspaces: Workspaces, interval: Duration, log: Option<Log>) -> Loop {
     let l = log.clone();
     start_loop("expiry", interval, log, move || {
@@ -144,15 +144,21 @@ pub fn start_expiry_loop(workspaces: Workspaces, interval: Duration, log: Option
                 return;
             };
             let Some(log) = log else { return };
-            for d in &r.deleted {
+            for d in &r.terminated {
                 log(format!(
-                    "expiry: deleted workspace {}/{} (expired {})",
+                    "expiry: terminated workspace {}/{} (expired {})",
+                    d.namespace, d.key, d.expires_at
+                ));
+            }
+            for d in &r.removed {
+                log(format!(
+                    "retention: removed workspace {}/{} (terminated, kept until {})",
                     d.namespace, d.key, d.expires_at
                 ));
             }
             if r.skipped > 0 || r.failed > 0 {
                 log(format!(
-                    "expiry: {} expired workspace(s) busy, {} failed to delete; retrying next pass",
+                    "expiry: {} expired workspace(s) busy, {} failed to terminate; retrying next pass",
                     r.skipped, r.failed
                 ));
             }

@@ -21,7 +21,7 @@ How the Workspaces Service is built inside. For the components around it, see
 - **Domain**: Namespaces (declared in config, read-only), Workspaces and
   the per-workspace Inbox (planned).
 - **Runtime** (Orchestrator and Agent channel are planned; the Reaper fails
-  lost messages, hibernates and resumes boxes and deletes expired workspaces
+  lost messages, hibernates and resumes boxes, terminates expired workspaces and removes terminated ones past retention
   today):
   - **Orchestrator**: one loop per workspace with a single owner (a lease):
     wake the box, deliver the message, collect the output, and hibernate when
@@ -349,15 +349,26 @@ when the current state began.
   workspace and drops index rows that no longer match the record. A workspace
   with a queued or running message, or mid transition (`creating`,
   `hibernating`, `resuming`), is skipped and retried next pass: a running turn
-  is never cut off, and finishing it bumps `expiresAt` anyway. Otherwise an
-  etag CAS moves it to `deleting` (a concurrent write wins and the next pass
-  retries), then the normal delete path runs: destroy the box (and its
-  snapshots), delete messages (applying their totals), session and lifecycle
-  logs, then the record (state counter and index row in the same batch). If
-  the box cannot be destroyed, the workspace returns to its previous state with
-  `error` set and the next pass retries; a workspace left in `deleting` (e.g.
-  the process died) is picked up again after 5 minutes. Calls overlapping a
-  pass in flight share it, so ticks never run twice at once in a process.
+  is never cut off, and finishing it bumps `expiresAt` anyway. Otherwise it is
+  **terminated** through the same path as `DELETE`: an etag CAS moves it to
+  `terminating` with `expiresAt` now (a concurrent write wins and the next pass
+  retries), queued and running messages are marked `cancelled`, the box (and
+  its snapshots) is destroyed, and the record becomes `terminated` with
+  `expiresAt = now + retention` (`WORKSPACES_RETENTION_MS`, default 30 days).
+  `touch` leaves terminating and terminated records alone, so nothing pushes
+  that out. If the box cannot be destroyed the workspace stays `terminating`
+  and is retried once it has been stuck for 5 minutes.
+  A due `terminated` row is the **retention sweep**, the only place records
+  are deleted: messages (applying their totals), session and lifecycle logs,
+  then the record (state counter and index row in the same batch).
+  Calls overlapping a pass in flight share it, so ticks never run twice at
+  once in a process.
+- **Terminate races**: `POST messages` refuses a terminating or terminated
+  workspace, and after storing the message it touches the record (etag CAS);
+  if the touch finds it terminating, the message is cancelled and the call
+  returns `409`. Terminate claims by CAS before listing messages, so a message
+  is either listed and cancelled by terminate or cancelled by its own post,
+  never left queued.
 - **Docker** (`snapshot: "disk"`): hibernate is `docker stop`; the container
   and its filesystem stay and the ref is unchanged. Resume is `docker start`
   on the same container, which reruns its command (the agent host). The

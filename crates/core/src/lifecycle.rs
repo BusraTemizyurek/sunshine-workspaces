@@ -44,6 +44,7 @@ pub(crate) fn expires_at(last_active_at: &str, ttl: &str) -> String {
 }
 
 /// Records activity now: bumps `lastActiveAt` (and `expiresAt`), changing the etag.
+/// A no-op once the workspace is terminating or terminated.
 pub(crate) async fn touch(
     store: &Store,
     now: &Clock,
@@ -54,6 +55,9 @@ pub(crate) async fn touch(
         let Some(current) = store.get_workspace(ns, key).await? else {
             return Ok(None);
         };
+        if current.value.state.is_ended() {
+            return Ok(Some(current.value));
+        }
         let at = iso(now());
         let mut next = current.value.clone();
         next.expires_at = expires_at(&at, &next.ttl);

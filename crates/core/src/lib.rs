@@ -161,6 +161,8 @@ pub struct CoreDeps {
     pub poll_interval_ms: Option<u64>,
     pub lost_after_ms: Option<i64>,
     pub stuck_after_ms: Option<i64>,
+    /// How long a terminated workspace's record is kept; default 30 days.
+    pub retention_ms: Option<i64>,
     pub observer: Option<Arc<dyn Observer>>,
     pub fetch: Option<Fetch>,
 }
@@ -179,6 +181,7 @@ impl Default for CoreDeps {
             poll_interval_ms: None,
             lost_after_ms: None,
             stuck_after_ms: None,
+            retention_ms: None,
             observer: None,
             fetch: None,
         }
@@ -293,6 +296,7 @@ pub fn create_core(deps: CoreDeps) -> Core {
             defs: defs.clone(),
             runtime_for,
             box_env: deps.box_env,
+            retention_ms: deps.retention_ms.unwrap_or(30 * 24 * 3_600_000),
             observer,
         }),
         reaper: reaper::Reaper::new(messages.clone(), lifecycle.clone(), defs.clone()),

@@ -8,6 +8,7 @@ const KIND_LABEL: Record<LifecycleEvent["kind"], string> = {
   create: "Created",
   hibernate: "Hibernated",
   resume: "Resumed",
+  terminate: "Terminated",
   delete: "Deleted",
 };
 
@@ -17,6 +18,7 @@ const TRIGGER_LABEL: Record<LifecycleEvent["trigger"], string> = {
   message: "new message",
   retry: "reaper retry",
   expiry: "TTL expired",
+  retention: "retention ended",
 };
 
 const eventLabel = (e: LifecycleEvent) =>

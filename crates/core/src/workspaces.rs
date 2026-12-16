@@ -6,28 +6,29 @@ use tokio::sync::Mutex;
 use ws_box::BoxSpec;
 
 use crate::lifecycle::{expires_at, record_lifecycle, report_delete};
-use crate::messages::new_box_token;
+use crate::messages::{cancel_message, new_box_token};
 use crate::store::{Store, Versioned, WorkspaceListOptions};
 use crate::time::{iso, parse_f, Clock};
 use crate::types::{
-    CreateWorkspace, InitStatus, Labels, LifecycleKind, LifecycleTrigger, MessageStatus,
-    StoredWorkspace, UpdateWorkspace, Workspace, WorkspaceError, WorkspaceInit, WorkspaceList,
-    WorkspaceListQuery, WorkspaceState,
+    CreateWorkspace, InitStatus, Labels, LifecycleKind, LifecycleTrigger, StoredWorkspace,
+    UpdateWorkspace, Workspace, WorkspaceInit, WorkspaceList, WorkspaceListQuery, WorkspaceState,
 };
-use crate::{err, CoreError, CoreResult, Ctx, Defs, ErrorKind, Observer, RuntimeFor};
+use crate::{
+    err, notify, CoreError, CoreResult, Ctx, Defs, ErrorKind, MessageFinished, Observer, RuntimeFor,
+};
 
-/// States the sweep may delete from; others are mid-transition and wait for the next pass.
+/// States the expiry sweep may terminate from; others are mid-transition and wait for the next pass.
 const SWEEPABLE: [WorkspaceState; 3] = [
     WorkspaceState::Ready,
     WorkspaceState::Hibernated,
     WorkspaceState::Failed,
 ];
-/// A delete stuck this long (e.g. the process died mid-delete) is picked up again.
-const STUCK_DELETE_MS: f64 = 5.0 * 60_000.0;
+/// A terminate stuck this long (e.g. the box could not be destroyed) is retried.
+const STUCK_TERMINATE_MS: f64 = 5.0 * 60_000.0;
 /// Bounds one pass per namespace; the rest wait for the next pass.
 const MAX_PER_PASS: usize = 1000;
 
-/// One expired workspace the sweep deleted.
+/// One workspace the sweep terminated or removed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExpiredWorkspace {
     pub namespace: String,
@@ -37,7 +38,10 @@ pub struct ExpiredWorkspace {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExpirySweepReport {
-    pub deleted: Vec<ExpiredWorkspace>,
+    /// Past their TTL; box destroyed, record kept.
+    pub terminated: Vec<ExpiredWorkspace>,
+    /// Terminated and past retention; record, messages and logs deleted.
+    pub removed: Vec<ExpiredWorkspace>,
     /// Expired but busy; retried next pass.
     pub skipped: u64,
     /// Expired, but the box could not be destroyed; retried next pass.
@@ -65,6 +69,7 @@ pub struct WorkspacesDeps {
     pub defs: Defs,
     pub runtime_for: RuntimeFor,
     pub box_env: BTreeMap<String, String>,
+    pub retention_ms: i64,
     pub observer: Arc<dyn Observer>,
 }
 
@@ -100,55 +105,109 @@ impl Workspaces {
         iso((self.d().now)())
     }
 
-    /// The delete path: destroys the box (and its snapshots), then the
-    /// workspace's messages (applying their totals), session log, lifecycle
-    /// log and record (updating the state counter and expiry index).
-    async fn remove(
+    /// Ends a claimed (`terminating`) workspace: cancels its queued and running
+    /// messages, destroys the box (and its snapshots), then marks it
+    /// `terminated`. The record, messages and logs are kept until retention ends.
+    async fn teardown(
         &self,
         ns: &str,
-        existing: &StoredWorkspace,
+        claimed: &StoredWorkspace,
         trigger: LifecycleTrigger,
-    ) -> CoreResult<()> {
+    ) -> CoreResult<StoredWorkspace> {
         let d = self.d();
+        let key = &claimed.key;
         let started_at = self.now_iso();
-        let Some(settings) = existing
+        for m in d.store.list_messages(ns, key).await? {
+            if m.value.status.is_finished() {
+                continue;
+            }
+            if let Some(c) = cancel_message(&d.store, &d.now, ns, key, &m.value.id).await? {
+                let wire = c.wire();
+                notify(|| {
+                    d.observer.message_finished(&MessageFinished {
+                        namespace: ns,
+                        key,
+                        message: &wire,
+                        events: &[],
+                    })
+                });
+            }
+        }
+        let destroyed = match claimed
             .box_settings
             .clone()
             .or_else(|| d.defs.get(ns).map(|n| n.box_settings.clone()))
-        else {
-            return err(
-                ErrorKind::Unavailable,
-                format!("No box settings for workspace '{}'", existing.key),
-            );
-        };
-        let destroyed = match (d.runtime_for)(&settings) {
-            Ok(rt) => rt.destroy(&existing.box_ref).await,
-            Err(e) => Err(e),
+        {
+            None => Err(format!("No box settings for workspace '{key}'")),
+            Some(settings) => match (d.runtime_for)(&settings) {
+                Ok(rt) => rt.destroy(&claimed.box_ref).await,
+                Err(e) => Err(e),
+            },
         };
         if let Err(e) = destroyed {
-            report_delete(
+            record_lifecycle(
+                &d.store,
                 &d.now,
                 &d.observer,
                 ns,
-                &existing.key,
+                key,
+                LifecycleKind::Terminate,
                 trigger,
-                &started_at,
+                Some(&started_at),
                 Some(&e),
-            );
+            )
+            .await?;
             return err(
                 ErrorKind::Unavailable,
                 format!("Box could not be destroyed: {e}"),
             );
         }
-        d.store.delete_messages(ns, &existing.key).await?;
-        d.store.delete_session(ns, &existing.key).await?;
-        d.store.delete_lifecycle(ns, &existing.key).await?;
-        // The box is gone, so the record goes too, even if it changed meanwhile (e.g. a touch).
+        let done = loop {
+            let Some(c) = d.store.get_workspace(ns, key).await? else {
+                return err(ErrorKind::NotFound, format!("Workspace '{key}' not found"));
+            };
+            let now = (d.now)();
+            let mut next = c.value.clone();
+            next.state = WorkspaceState::Terminated;
+            next.state_since = Some(iso(now));
+            // While terminated, `expiresAt` is when the retention sweep removes the record.
+            next.expires_at = iso(now + d.retention_ms);
+            next.token_hash = None;
+            next.rotate_hashes.clear();
+            next.error = None;
+            if d.store.update_workspace(ns, &next, &c.etag).await? {
+                break next;
+            }
+        };
+        record_lifecycle(
+            &d.store,
+            &d.now,
+            &d.observer,
+            ns,
+            key,
+            LifecycleKind::Terminate,
+            trigger,
+            Some(&started_at),
+            None,
+        )
+        .await?;
+        Ok(done)
+    }
+
+    /// Removes a terminated workspace for good: its messages (applying their
+    /// totals), session log, lifecycle log and record (updating the state
+    /// counter and expiry index). The only place records are deleted.
+    async fn purge(&self, ns: &str, key: &str) -> CoreResult<()> {
+        let d = self.d();
+        let started_at = self.now_iso();
+        d.store.delete_messages(ns, key).await?;
+        d.store.delete_session(ns, key).await?;
+        d.store.delete_lifecycle(ns, key).await?;
         loop {
-            match d.store.get_workspace(ns, &existing.key).await? {
+            match d.store.get_workspace(ns, key).await? {
                 None => break,
                 Some(c) => {
-                    if d.store.delete_workspace(ns, &existing.key, &c.etag).await? {
+                    if d.store.delete_workspace(ns, key, &c.etag).await? {
                         break;
                     }
                 }
@@ -158,44 +217,48 @@ impl Workspaces {
             &d.now,
             &d.observer,
             ns,
-            &existing.key,
-            trigger,
+            key,
+            LifecycleTrigger::Retention,
             &started_at,
             None,
         );
         Ok(())
     }
 
-    /// Claims an expired, idle workspace for deletion by moving it to `deleting` (etag CAS).
-    async fn claim_expired(
+    /// Claims a workspace for terminating by moving it to `terminating` (etag
+    /// CAS) with `expiresAt` now, so a failed teardown is retried by the sweep.
+    /// Unless `force`d (an API terminate), only idle, settled workspaces are claimed.
+    async fn claim(
         &self,
         ns: &str,
         current: &Versioned<StoredWorkspace>,
         at: &str,
+        force: bool,
     ) -> CoreResult<Claim> {
         let w = &current.value;
-        if w.expires_at.as_str() > at {
+        if w.state == WorkspaceState::Terminated {
             return Ok(Claim::Gone);
         }
-        let stuck_delete = w.state == WorkspaceState::Deleting
-            && parse_f(w.state_since.as_deref().unwrap_or(&w.last_active_at)) + STUCK_DELETE_MS
-                <= parse_f(at);
-        if !(SWEEPABLE.contains(&w.state) || stuck_delete) {
-            return Ok(Claim::Busy);
-        }
-        let messages = self.d().store.list_messages(ns, &w.key).await?;
-        if messages.iter().any(|m| {
-            matches!(
-                m.value.status,
-                MessageStatus::Queued | MessageStatus::Running
-            )
-        }) {
-            return Ok(Claim::Busy);
+        if !force {
+            let stuck = w.state == WorkspaceState::Terminating
+                && parse_f(w.state_since.as_deref().unwrap_or(&w.last_active_at))
+                    + STUCK_TERMINATE_MS
+                    <= parse_f(at);
+            if !(SWEEPABLE.contains(&w.state) || stuck) {
+                return Ok(Claim::Busy);
+            }
+            let messages = self.d().store.list_messages(ns, &w.key).await?;
+            if w.state != WorkspaceState::Terminating
+                && messages.iter().any(|m| !m.value.status.is_finished())
+            {
+                return Ok(Claim::Busy);
+            }
         }
         let mut claimed = w.clone();
-        claimed.state = WorkspaceState::Deleting;
+        claimed.state = WorkspaceState::Terminating;
         claimed.state_since = Some(at.to_string());
-        // A concurrent write (a message, a touch, another sweeper) wins; retried next pass.
+        claimed.expires_at = at.to_string();
+        // A concurrent write (a message, a touch, another sweeper) wins.
         Ok(
             if self
                 .d()
@@ -222,7 +285,22 @@ impl Workspaces {
                     store.drop_expiry(ns, &row).await?;
                     continue;
                 };
-                let claimed = match self.claim_expired(ns, &current, &at).await? {
+                let done = ExpiredWorkspace {
+                    namespace: ns.clone(),
+                    key: row.key.clone(),
+                    expires_at: row.expires_at.clone(),
+                };
+                if current.value.state == WorkspaceState::Terminated {
+                    self.purge(ns, &row.key).await?;
+                    report.removed.push(done);
+                    continue;
+                }
+                let trigger = if current.value.state == WorkspaceState::Terminating {
+                    LifecycleTrigger::Retry
+                } else {
+                    LifecycleTrigger::Expiry
+                };
+                let claimed = match self.claim(ns, &current, &at, false).await? {
                     Claim::Gone => continue,
                     Claim::Busy => {
                         report.skipped += 1;
@@ -230,42 +308,11 @@ impl Workspaces {
                     }
                     Claim::Claimed(c) => *c,
                 };
-                let removed = self.remove(ns, &claimed, LifecycleTrigger::Expiry).await;
-                let e = match removed {
-                    Ok(()) => {
-                        report.deleted.push(ExpiredWorkspace {
-                            namespace: ns.clone(),
-                            key: row.key.clone(),
-                            expires_at: row.expires_at.clone(),
-                        });
-                        continue;
-                    }
+                match self.teardown(ns, &claimed, trigger).await {
+                    Ok(_) => report.terminated.push(done),
                     Err(e) if e.kind == ErrorKind::Internal => return Err(e),
-                    Err(e) => e,
-                };
-                report.failed += 1;
-                // Back to where it was, keeping the record, so the next pass retries.
-                loop {
-                    let Some(latest) = store.get_workspace(ns, &row.key).await? else {
-                        break;
-                    };
-                    if latest.value.state != WorkspaceState::Deleting {
-                        break;
-                    }
-                    let mut restored = latest.value.clone();
-                    restored.state = if current.value.state == WorkspaceState::Deleting {
-                        WorkspaceState::Ready
-                    } else {
-                        current.value.state
-                    };
-                    restored.state_since = Some(self.now_iso());
-                    restored.error = Some(WorkspaceError {
-                        title: "Expiry delete failed".into(),
-                        detail: Some(e.message.clone()),
-                    });
-                    if store.update_workspace(ns, &restored, &latest.etag).await? {
-                        break;
-                    }
+                    // Stays `terminating`; retried once stuck.
+                    Err(_) => report.failed += 1,
                 }
             }
         }
@@ -414,6 +461,12 @@ impl Workspaces {
         let Some(existing) = store.get_workspace(ns, key).await? else {
             return err(ErrorKind::NotFound, format!("Workspace '{key}' not found"));
         };
+        if existing.value.state.is_ended() {
+            return err(
+                ErrorKind::Conflict,
+                format!("Workspace '{key}' is terminated"),
+            );
+        }
         let mut w = existing.value.clone();
         w.ttl = input.ttl.unwrap_or(w.ttl);
         w.labels = input.labels.unwrap_or_default();
@@ -427,15 +480,27 @@ impl Workspaces {
         Ok(w.wire())
     }
 
-    pub async fn delete(&self, _ctx: &Ctx, ns: &str, key: &str) -> CoreResult<()> {
-        let Some(existing) = self.d().store.get_workspace(ns, key).await? else {
-            return err(ErrorKind::NotFound, format!("Workspace '{key}' not found"));
-        };
-        self.remove(ns, &existing.value, LifecycleTrigger::Api)
-            .await
+    /// Terminates now: cancels the running turn and queued messages, destroys
+    /// the box and its snapshots, and keeps the record as `terminated`.
+    /// Terminating a terminated workspace returns it unchanged.
+    pub async fn terminate(&self, _ctx: &Ctx, ns: &str, key: &str) -> CoreResult<Workspace> {
+        loop {
+            let Some(existing) = self.d().store.get_workspace(ns, key).await? else {
+                return err(ErrorKind::NotFound, format!("Workspace '{key}' not found"));
+            };
+            let at = self.now_iso();
+            match self.claim(ns, &existing, &at, true).await? {
+                Claim::Gone => return Ok(existing.value.wire()),
+                Claim::Busy => continue,
+                Claim::Claimed(c) => {
+                    return Ok(self.teardown(ns, &c, LifecycleTrigger::Api).await?.wire())
+                }
+            }
+        }
     }
 
-    /// Deletes workspaces whose `expiresAt` has passed, oldest first, via the
+    /// Terminates workspaces whose `expiresAt` has passed and removes
+    /// terminated ones past retention, oldest first, via the
     /// expiry index. Busy workspaces are skipped and retried next pass. Calls
     /// made while a sweep is in flight share it.
     pub async fn sweep_expired(&self, _ctx: &Ctx) -> CoreResult<ExpirySweepReport> {

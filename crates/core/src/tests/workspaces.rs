@@ -5,6 +5,7 @@ use ws_box::{fake_runtime, BoxRuntime, BoxSettings};
 
 use super::*;
 use crate::namespaces::ListQuery;
+use crate::types::WorkspaceState;
 use crate::types::{CreateWorkspace, Labels, UpdateWorkspace, WorkspaceListQuery};
 use crate::ErrorKind;
 
@@ -296,17 +297,44 @@ async fn update_keeps_ttl_and_not_found() {
 }
 
 #[tokio::test]
-async fn delete_and_not_found() {
+async fn terminate_keeps_record_and_key() {
     let core = setup();
     core.workspaces
         .create(&ctx(), "team-a", "w", Default::default())
         .await
         .unwrap();
-    core.workspaces.delete(&ctx(), "team-a", "w").await.unwrap();
-    assert!(core.workspaces.get(&ctx(), "team-a", "w").await.is_err());
+    let t = core
+        .workspaces
+        .terminate(&ctx(), "team-a", "w")
+        .await
+        .unwrap();
+    assert_eq!(t.state, WorkspaceState::Terminated);
+    let again = core
+        .workspaces
+        .terminate(&ctx(), "team-a", "w")
+        .await
+        .unwrap();
+    assert_eq!(again, t);
+    assert_eq!(core.workspaces.get(&ctx(), "team-a", "w").await.unwrap(), t);
+    for e in [
+        core.workspaces
+            .create(&ctx(), "team-a", "w", Default::default())
+            .await
+            .unwrap_err(),
+        core.workspaces
+            .update(&ctx(), "team-a", "w", Default::default())
+            .await
+            .unwrap_err(),
+        core.lifecycle
+            .resume(&ctx(), "team-a", "w")
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(e.kind, ErrorKind::Conflict);
+    }
     let e = core
         .workspaces
-        .delete(&ctx(), "team-a", "w")
+        .terminate(&ctx(), "team-a", "missing")
         .await
         .unwrap_err();
     assert_eq!(e.kind, ErrorKind::NotFound);
@@ -363,7 +391,10 @@ async fn box_created_on_create_destroyed_on_delete() {
     let got =
         serde_json::to_value(core.workspaces.get(&ctx(), "team-a", "w").await.unwrap()).unwrap();
     assert!(got.get("boxRef").is_none() && got.get("tokenHash").is_none());
-    core.workspaces.delete(&ctx(), "team-a", "w").await.unwrap();
+    core.workspaces
+        .terminate(&ctx(), "team-a", "w")
+        .await
+        .unwrap();
     assert!(rt.boxes().is_empty());
 }
 
@@ -428,7 +459,7 @@ async fn destroys_with_settings_stored_at_creation() {
     });
     after
         .workspaces
-        .delete(&ctx(), "team-a", "w")
+        .terminate(&ctx(), "team-a", "w")
         .await
         .unwrap();
     assert_eq!(

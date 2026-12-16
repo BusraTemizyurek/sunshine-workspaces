@@ -88,8 +88,8 @@ Every box operation is appended, when it finishes, to the partition
 `lifecycle/<namespace>/<key>` (ids sort by time):
 
 ```ts
-{ id; kind: "create" | "hibernate" | "resume" | "delete";
-  trigger: "api" | "idle" | "message" | "retry" | "expiry";
+{ id; kind: "create" | "hibernate" | "resume" | "terminate" | "delete";
+  trigger: "api" | "idle" | "message" | "retry" | "expiry" | "retention";
   startedAt; finishedAt; durationMs; ok: boolean; error?: string }
 ```
 
@@ -101,11 +101,14 @@ Every box operation is appended, when it finishes, to the partition
 - `trigger`: `api` (explicit call), `idle` (reaper idle timeout), `message` (a
   message woke it), `retry` (reaper retried a stuck transition; `startedAt` is
   the retry).
-- **delete**: from the delete request (or the expiry sweep) to the box being
-  destroyed, or the failure. Delete removes the workspace with its lifecycle
-  log, so it is only reported to the observer (span, metric and log line),
-  never stored.
-- `expiry`: the TTL sweep deleted an expired workspace.
+- **terminate**: from the `DELETE` request (or the expiry sweep) to the box
+  being destroyed and the workspace `terminated`, or the failure. Stored in
+  the lifecycle log, which is kept.
+- **delete**: the retention sweep removing a terminated workspace's record.
+  It removes the lifecycle log too, so it is only reported to the observer
+  (span, metric and log line), never stored.
+- `expiry`: the TTL sweep terminated an expired workspace.
+- `retention`: the retention sweep removed a terminated workspace.
 
 `GET …/metrics` derives the **timeline** from the successful events: the box
 is running from create (or the workspace's `createdAt` for workspaces older

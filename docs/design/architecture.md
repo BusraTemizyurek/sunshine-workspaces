@@ -19,7 +19,7 @@ Adapters between a source system and Workspaces. One per source.
   **message** (prompt + event payload).
 - Subscribe to the workspace's output and post results back (PR comment, work
   item update).
-- Decide workspace lifetime from source signals (e.g. delete when the PR
+- Decide workspace lifetime from source signals (e.g. terminate when the PR
   closes).
 
 **MCP** is just another source: an MCP server exposes Workspaces as tools
@@ -34,7 +34,7 @@ Integrations are stateless and contain no box or agent logic.
 The public API and the only component callers see. A **workspace** is a
 durable AI conversation bound to a box: `workspace = box + AI session`.
 
-- API: create/configure, post message, read state, stream output, delete.
+- API: create/configure, post message, read state, stream output, terminate.
 - Owns the **per-workspace inbox** (ordered, durable, deduplicated) and the
   workspace record. Storage goes through a pluggable key-value store: SQLite
   and Azure Storage (Table for state, append blobs for transcripts) are

@@ -155,7 +155,7 @@ fn build_workspace_metrics(
         let timings = m.timings.clone().unwrap_or_else(|| timings_of(m));
         match m.status {
             MessageStatus::Done => done += 1.0,
-            MessageStatus::Failed => failed += 1.0,
+            MessageStatus::Failed | MessageStatus::Cancelled => failed += 1.0,
             _ => active += 1.0,
         }
         active_ms += timings.run_ms.unwrap_or(0.0);

@@ -56,11 +56,12 @@ See [Authentication](authentication.md).
 
 ### Background work
 
-| Variable                        | Default  | Description                                                                                                                                       |
-| ------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WORKSPACES_SWEEP_INTERVAL_MS`  | `60000`  | How often expired workspaces are deleted. Also runs once at startup.                                                                              |
-| `WORKSPACES_REAPER_INTERVAL_MS` | `30000`  | How often the reaper hibernates idle workspaces, resumes hibernated ones with queued messages, retries stuck transitions and fails lost messages. |
-| `WORKSPACES_LOST_AFTER_MS`      | `120000` | A running message with no heartbeat for this long is failed as lost.                                                                              |
+| Variable                        | Default                | Description                                                                                                                                       |
+| ------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WORKSPACES_SWEEP_INTERVAL_MS`  | `60000`                | How often expired workspaces are terminated and terminated ones past retention removed. Also runs once at startup.                                |
+| `WORKSPACES_RETENTION_MS`       | `2592000000` (30 days) | How long a terminated workspace's record, messages and logs are kept.                                                                             |
+| `WORKSPACES_REAPER_INTERVAL_MS` | `30000`                | How often the reaper hibernates idle workspaces, resumes hibernated ones with queued messages, retries stuck transitions and fails lost messages. |
+| `WORKSPACES_LOST_AFTER_MS`      | `120000`               | A running message with no heartbeat for this long is failed as lost.                                                                              |
 
 ### Telemetry
 

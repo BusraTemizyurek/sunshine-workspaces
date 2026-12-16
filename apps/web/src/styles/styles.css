@@ -1860,6 +1860,10 @@ a.row:hover {
   fill: #7c3aed;
   background: #7c3aed;
 }
+.mk-terminate {
+  fill: var(--fail);
+  background: var(--fail);
+}
 .mk-failed {
   fill: var(--fail);
   background: var(--fail);

@@ -355,6 +355,7 @@ async fn main() {
         runtime_for: Some(runtimes()),
         box_env,
         lost_after_ms: Some(env_num("WORKSPACES_LOST_AFTER_MS", 120_000.0) as i64),
+        retention_ms: Some(env_num("WORKSPACES_RETENTION_MS", 30.0 * 86_400_000.0) as i64),
         observer: telemetry.observer(),
         ..Default::default()
     }));
@@ -380,7 +381,7 @@ async fn main() {
         Duration::from_millis(env_num("WORKSPACES_REAPER_INTERVAL_MS", 30_000.0) as u64),
         Some(line.clone()),
     );
-    // Deletes workspaces past their expiresAt, once now and then on an interval.
+    // Terminates workspaces past their expiresAt (and removes terminated ones past retention), once now and then on an interval.
     let expiry = start_expiry_loop(
         core.workspaces.clone(),
         Duration::from_millis(env_num("WORKSPACES_SWEEP_INTERVAL_MS", 60_000.0) as u64),

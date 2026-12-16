@@ -110,9 +110,10 @@ const routes: Route[] = [
   {
     method: "delete",
     path: WS,
-    operationId: "deleteWorkspace",
-    summary: "Delete a workspace",
-    status: 204,
+    operationId: "terminateWorkspace",
+    summary: "Terminate a workspace: cancel its messages and destroy its box, keeping its record",
+    status: 200,
+    response: c.Workspace,
     errors: [
       409,
       503,

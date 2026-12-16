@@ -280,21 +280,19 @@ async fn update_workspace(
     )
 }
 
-async fn delete_workspace(
+async fn terminate_workspace(
     State(s): State<AppState>,
     c: ReqCtx,
     Path((ns, key)): NsKey,
 ) -> Response {
-    match s
-        .traced(
-            "core.workspaces.delete",
-            s.core.workspaces.delete(&c.0, &ns, &key),
+    reply(
+        200,
+        s.traced(
+            "core.workspaces.terminate",
+            s.core.workspaces.terminate(&c.0, &ns, &key),
         )
-        .await
-    {
-        Ok(()) => empty(204),
-        Err(e) => core_error(&e),
-    }
+        .await,
+    )
 }
 
 async fn workspace_metrics(
@@ -422,7 +420,7 @@ fn public_route_table() -> Vec<(Method, String, MethodRouter<AppState>)> {
         (Method::POST, ws.into(), post(create_workspace)),
         (Method::GET, ws.into(), get(get_workspace)),
         (Method::PUT, ws.into(), put(update_workspace)),
-        (Method::DELETE, ws.into(), delete(delete_workspace)),
+        (Method::DELETE, ws.into(), delete(terminate_workspace)),
         (Method::GET, format!("{ws}/metrics"), get(workspace_metrics)),
         (Method::POST, format!("{ws}/hibernate"), post(hibernate)),
         (Method::POST, format!("{ws}/resume"), post(resume)),

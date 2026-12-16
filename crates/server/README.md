@@ -24,7 +24,8 @@ Run with `pnpm server` (`cargo run -p ws-server --bin workspaces-server`). The r
 - `WORKSPACES_INTERNAL_HOST`, `WORKSPACES_INTERNAL_PORT` (port + 1): when the host is set, the internal (agent host) API gets its own listener there, e.g. the docker0 address. Otherwise it shares the public listener.
 - `COPILOT_GITHUB_TOKEN`, `WORKSPACES_AGENT_CMD`: passed through to every box when set. Namespaces with `github.app` use per-message GitHub App tokens instead; their agent host strips `COPILOT_GITHUB_TOKEN`, unless the app has `copilot: false`, where Copilot CLI keeps it (git and `gh` still use the app token).
 - `CLAUDE_CODE_OAUTH_TOKEN`: the Claude token of claude namespaces without their own `agent.token`. It is not passed to boxes: like `agent.token`, a box fetches it per running message from `GET …/messages/{id}/agent-token`, so no box env or container settings hold it.
-- `WORKSPACES_SWEEP_INTERVAL_MS` (60000): how often expired workspaces (past `expiresAt`) are deleted; it also runs once at startup. Before serving, the server backfills the expiry index once for workspaces stored before it existed.
+- `WORKSPACES_SWEEP_INTERVAL_MS` (60000): how often expired workspaces (past `expiresAt`) are terminated and terminated ones past retention removed; it also runs once at startup. Before serving, the server backfills the expiry index once for workspaces stored before it existed.
+- `WORKSPACES_RETENTION_MS` (2592000000, 30 days): how long a terminated workspace's record, messages and logs are kept.
 - `WORKSPACES_REAPER_INTERVAL_MS` (30000): how often the reaper sweeps; it also sweeps once at startup and stops cleanly on SIGTERM/SIGINT. Before serving, the server backfills namespace metrics totals once for messages stored before they existed (a no-op afterwards).
 - `WORKSPACES_LOST_AFTER_MS` (120000): a running message with no heartbeat for this long is failed as lost.
 - `OTEL_EXPORTER_OTLP_ENDPOINT`: OTLP/HTTP endpoint (e.g. `http://localhost:4318`). When set, traces and metrics are exported there (see `docs/design/telemetry.md`); otherwise OpenTelemetry is off. `OTEL_SERVICE_NAME` (`workspaces`).
@@ -76,7 +77,7 @@ Namespaces are declared in a JSON file and are read-only over the API (only `GET
 
 The file is validated at startup; any error stops the server with a message listing each problem. Without the file, the server runs one `default` namespace on Docker `workspaces/default:dev` (or the fake box with `WORKSPACES_BOX=fake`).
 
-Creating a workspace in an undeclared namespace returns `404`. Each workspace stores the box settings it was created with, so delete uses the right runtime even after config changes. Workspaces of a namespace removed from config stay in the store and can still be read, updated and deleted by key, but not listed or created.
+Creating a workspace in an undeclared namespace returns `404`. Each workspace stores the box settings it was created with, so terminate uses the right runtime even after config changes. Workspaces of a namespace removed from config stay in the store and can still be read, updated and terminated by key, but not listed or created.
 
 ## Boundaries
 

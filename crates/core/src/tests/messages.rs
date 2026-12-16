@@ -65,18 +65,48 @@ async fn one_turn_marker_per_claim_before_events() {
 }
 
 #[tokio::test]
-async fn session_deleted_with_workspace() {
+async fn terminate_cancels_messages_and_keeps_history() {
     let (core, _) = setup().await;
+    core.messages.send(&ctx(), "n", "w", "one").await.unwrap();
+    core.messages.send(&ctx(), "n", "w", "two").await.unwrap();
+    let running = core
+        .messages
+        .next(&ctx(), "n", "w", 0)
+        .await
+        .unwrap()
+        .unwrap();
     core.messages
         .append_events(&ctx(), "n", "w", &[r#"{"type":"abort"}"#.into()])
         .await
         .unwrap();
-    core.workspaces.delete(&ctx(), "n", "w").await.unwrap();
-    core.workspaces
-        .create(&ctx(), "n", "w", Default::default())
+    core.workspaces.terminate(&ctx(), "n", "w").await.unwrap();
+    let list = core.messages.list(&ctx(), "n", "w").await.unwrap();
+    assert_eq!(
+        list.items.iter().map(|m| m.status).collect::<Vec<_>>(),
+        [MessageStatus::Cancelled, MessageStatus::Cancelled]
+    );
+    let hb = core
+        .messages
+        .heartbeat(&ctx(), "n", "w", &running.id)
         .await
-        .unwrap();
-    assert!(core
+        .unwrap_err();
+    assert_eq!(hb.kind, ErrorKind::Conflict);
+    let sent = core
+        .messages
+        .send(&ctx(), "n", "w", "three")
+        .await
+        .unwrap_err();
+    assert_eq!(sent.kind, ErrorKind::Conflict);
+    assert_eq!(
+        core.messages
+            .list(&ctx(), "n", "w")
+            .await
+            .unwrap()
+            .items
+            .len(),
+        2
+    );
+    assert!(!core
         .messages
         .session(&ctx(), "n", "w", 0.0)
         .await

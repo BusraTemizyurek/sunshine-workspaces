@@ -100,7 +100,7 @@ if the key already exists. The box comes from the namespace's config.
 // Response: 201, or 409 (key exists)
 {
   key: string;
-  state: "creating" | "ready" | "running" | "hibernating" | "hibernated" | "resuming" | "deleting" | "failed";
+  state: "creating" | "ready" | "running" | "hibernating" | "hibernated" | "resuming" | "terminating" | "failed" | "terminated";
   image: string;             // from the namespace's box settings at creation
   ttl: string;
   labels: Record<string, string>;
@@ -132,7 +132,7 @@ namespace box settings, delete and recreate.
 // Response: 200, or 404
 {
   key: string;
-  state: "creating" | "ready" | "running" | "hibernating" | "hibernated" | "resuming" | "deleting" | "failed";
+  state: "creating" | "ready" | "running" | "hibernating" | "hibernated" | "resuming" | "terminating" | "failed" | "terminated";
   image: string;
   ttl: string;
   labels: Record<string, string>;
@@ -161,7 +161,7 @@ failed: <error>`. Its output is in the session log. See "Init command" in
 ```ts
 // Query
 {
-  state?: "creating" | "ready" | "running" | "hibernating" | "hibernated" | "resuming" | "deleting" | "failed";
+  state?: "creating" | "ready" | "running" | "hibernating" | "hibernated" | "resuming" | "terminating" | "failed" | "terminated";
   prefix?: string;           // key prefix
   label?: string[];          // "name=value", all must match
   cursor?: string;
@@ -203,16 +203,19 @@ message is posted. The agent's conversation survives the cycle.
 
 #### `DELETE /workspaces/{key}`
 
-Destroys the box and deletes the workspace. Today this is synchronous: the
-response comes once the box is gone, and a repeat returns `404`. If the box
-can't be destroyed the workspace is kept and the call returns `503`.
+Terminates the workspace, immediately: it moves to `terminating`, its running
+turn and queued messages are marked `cancelled`, the box and its snapshots are
+destroyed, and it becomes `terminated`. The record, messages, session and
+lifecycle logs are kept (read-only) until retention ends; while terminated,
+`expiresAt` is when the record is removed (30 days later by default).
+A terminated workspace can't be resumed or updated, new messages get `409`,
+and its key stays taken (`create` returns `409`). A repeat returns the
+terminated workspace. If the box can't be destroyed the workspace stays
+`terminating` and the call returns `503`; the expiry sweep retries.
 
 ```ts
-// Response: 204, or 404, or 503 (box runtime unavailable)
+// Response: 200 Workspace, or 404, or 503 (box runtime unavailable)
 ```
-
-Planned: asynchronous delete that returns `202` and keeps the workspace
-visible as `deleting` until its box and inbox are gone.
 
 ### Messages
 
@@ -240,7 +243,7 @@ resume in the background; the `201` doesn't wait for it.
   items: {
     id: string;
     text: string;
-    status: "queued" | "running" | "done" | "failed";
+    status: "queued" | "running" | "done" | "failed" | "cancelled";
     answer?: string;      // when done
     error?: string;       // when failed; "lost: …" if the agent went away mid-turn
     createdAt: string;
@@ -288,7 +291,8 @@ session records, plus `workspaces.turn` markers), from line `offset`. Returns up
 { lines: string[]; nextOffset: number; more: boolean }
 ```
 
-Deleting a workspace deletes its messages and session log. Planned: `payload`,
+Terminating a workspace keeps its messages and session log; they are removed
+with the record when retention ends. Planned: `payload`,
 `idempotencyKey` and paging.
 
 ### Metrics
@@ -317,8 +321,8 @@ lifecycle events (never from a telemetry backend):
     state: "running" | "hibernated";
     events: {             // oldest first
       id: string;
-      kind: "create" | "hibernate" | "resume" | "delete";  // delete is never stored
-      trigger: "api" | "idle" | "message" | "retry" | "expiry";
+      kind: "create" | "hibernate" | "resume" | "terminate" | "delete";  // delete is never stored
+      trigger: "api" | "idle" | "message" | "retry" | "expiry" | "retention";
       startedAt: string; finishedAt: string; durationMs: number;
       ok: boolean; error?: string;
     }[];

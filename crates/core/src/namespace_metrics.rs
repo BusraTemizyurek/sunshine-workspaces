@@ -40,7 +40,7 @@ fn state_group(s: WorkspaceState) -> Option<&'static str> {
             Some("hibernated")
         }
         WorkspaceState::Failed => Some("failed"),
-        WorkspaceState::Deleting => None,
+        WorkspaceState::Terminating | WorkspaceState::Terminated => None,
         _ => Some("running"),
     }
 }

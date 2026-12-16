@@ -9,8 +9,9 @@ const toneByState: Record<WorkspaceState, Tone> = {
   hibernated: "queued",
   hibernating: "running",
   resuming: "running",
-  deleting: "warn",
+  terminating: "warn",
   failed: "fail",
+  terminated: "dropped",
 };
 
 export const stateTone = (state: WorkspaceState): Tone => toneByState[state] ?? "queued";
@@ -19,7 +20,7 @@ export const stateTone = (state: WorkspaceState): Tone => toneByState[state] ?? 
 export const isTransient = (state: WorkspaceState) =>
   state === "creating" ||
   state === "running" ||
-  state === "deleting" ||
+  state === "terminating" ||
   state === "hibernating" ||
   state === "resuming";
 
@@ -171,7 +172,7 @@ export const dotVariant = (state: WorkspaceState) =>
     ? "live"
     : state === "hibernated"
       ? "hollow"
-      : state === "deleting"
+      : state === "terminating" || state === "terminated"
         ? "closed"
         : "solid";
 

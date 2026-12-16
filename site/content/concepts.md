@@ -34,14 +34,14 @@ Keys are unique within a namespace. Without a config file the server runs one `d
 
 A workspace is created with `POST /namespaces/{ns}/workspaces/{key}`. The key is opaque and chosen by the caller, so a source system can address the same workspace again without storing an id (for example `gh:<repoId>:pr:42`).
 
-| Field             | Meaning                                                                                          |
-| ----------------- | ------------------------------------------------------------------------------------------------ |
-| `state`           | `creating`, `ready`, `running`, `hibernating`, `hibernated`, `resuming`, `deleting` or `failed`. |
-| `ttl`             | ISO 8601 duration; defaults to the namespace's `defaultTtl` (14 days unless set).                |
-| `expiresAt`       | `lastActiveAt + ttl`. Past it, the workspace is deleted.                                         |
-| `labels`          | Caller-defined string pairs; filter lists with `label=name=value`.                               |
-| `pendingMessages` | Accepted messages not yet delivered to the agent.                                                |
-| `init`            | Status of the namespace's init command, when it has one.                                         |
+| Field             | Meaning                                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `state`           | `creating`, `ready`, `running`, `hibernating`, `hibernated`, `resuming`, `terminating`, `failed` or `terminated`. |
+| `ttl`             | ISO 8601 duration; defaults to the namespace's `defaultTtl` (14 days unless set).                                 |
+| `expiresAt`       | `lastActiveAt + ttl`. Past it, the workspace is terminated. Once terminated, when its record is removed.          |
+| `labels`          | Caller-defined string pairs; filter lists with `label=name=value`.                                                |
+| `pendingMessages` | Accepted messages not yet delivered to the agent.                                                                 |
+| `init`            | Status of the namespace's init command, when it has one.                                                          |
 
 `PUT` changes `ttl` and `labels` only. The box settings are copied onto the workspace at create, so later config changes apply to new workspaces; delete and recreate to pick them up.
 
@@ -91,15 +91,16 @@ Background processes the agent starts (dev servers, watchers) keep running acros
 ```text
 create ──▶ ready ──▶ hibernating ──▶ hibernated ──▶ resuming ──▶ ready
              │          (idle or API)         (message or API)
-             └──▶ deleting ──▶ gone       (DELETE or expiry)
+             └──▶ terminating ──▶ terminated ──▶ gone
+                  (DELETE or expiry)         (after retention)
 ```
 
 Messages run while the workspace is `ready`. A failed box operation records an `error` on the workspace.
 
 - **Hibernate.** A ready workspace with no activity for the namespace's `idleTimeout` (15 minutes by default; `0` or `"never"` turns it off) is hibernated by the reaper. `POST …/hibernate` does it on demand. It is refused (`409`) while a message is queued or running, while `init` is pending or running, and for box types that can't snapshot.
 - **Resume.** Posting a message to a hibernated workspace queues it and resumes the box in the background. `POST …/resume` does it on demand. The agent's conversation and files survive the cycle.
-- **Expire.** A sweep every minute (`WORKSPACES_SWEEP_INTERVAL_MS`) deletes workspaces past `expiresAt`, skipping those with work in flight until a later pass.
-- **Delete.** `DELETE …/{key}` destroys the box and deletes the workspace, its messages and session log. It is synchronous today; `503` if the box runtime is unavailable.
+- **Expire.** A sweep every minute (`WORKSPACES_SWEEP_INTERVAL_MS`) terminates workspaces past `expiresAt`, skipping those with work in flight until a later pass. The same sweep removes terminated workspaces (record, messages and logs) once retention ends (`WORKSPACES_RETENTION_MS`, 30 days); that is the only way records are deleted.
+- **Terminate.** `DELETE …/{key}` cancels the running turn and queued messages (`cancelled`), destroys the box and its snapshots, and leaves the workspace `terminated` with its history readable. It can't be resumed; new messages and `create` on the same key get `409`. `503` if the box runtime is unavailable.
 
 Transitions stuck for 5 minutes are retried by the reaper, which runs every 30 seconds (`WORKSPACES_REAPER_INTERVAL_MS`).
 

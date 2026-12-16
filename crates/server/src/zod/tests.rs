@@ -58,7 +58,7 @@ fn reports_workspace_list_query_issues_in_schema_order() {
     assert_eq!(
         issues_of(workspace_list_query(&query("label=a&state=x"))),
         json!([
-            {"code":"invalid_value","values":["creating","ready","running","hibernating","hibernated","resuming","deleting","failed"],"path":["state"],"message":"Invalid option: expected one of \"creating\"|\"ready\"|\"running\"|\"hibernating\"|\"hibernated\"|\"resuming\"|\"deleting\"|\"failed\""},
+            {"code":"invalid_value","values":["creating","ready","running","hibernating","hibernated","resuming","terminating","failed","terminated"],"path":["state"],"message":"Invalid option: expected one of \"creating\"|\"ready\"|\"running\"|\"hibernating\"|\"hibernated\"|\"resuming\"|\"terminating\"|\"failed\"|\"terminated\""},
             {"origin":"string","code":"invalid_format","format":"regex","pattern":"/^[^=]+=/","path":["label",0],"message":"Expected name=value"}
         ])
     );

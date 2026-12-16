@@ -16,8 +16,10 @@ pub enum WorkspaceState {
     Hibernating,
     Hibernated,
     Resuming,
-    Deleting,
+    #[serde(alias = "deleting")]
+    Terminating,
     Failed,
+    Terminated,
 }
 
 impl WorkspaceState {
@@ -29,9 +31,14 @@ impl WorkspaceState {
             Self::Hibernating => "hibernating",
             Self::Hibernated => "hibernated",
             Self::Resuming => "resuming",
-            Self::Deleting => "deleting",
+            Self::Terminating => "terminating",
             Self::Failed => "failed",
+            Self::Terminated => "terminated",
         }
+    }
+    /// Terminating or terminated: takes no messages and keeps its `expiresAt`.
+    pub fn is_ended(self) -> bool {
+        matches!(self, Self::Terminating | Self::Terminated)
     }
     pub fn parse(s: &str) -> Option<Self> {
         serde_json::from_value(serde_json::Value::String(s.into())).ok()
@@ -195,6 +202,7 @@ pub enum MessageStatus {
     Running,
     Done,
     Failed,
+    Cancelled,
 }
 
 impl MessageStatus {
@@ -204,10 +212,11 @@ impl MessageStatus {
             Self::Running => "running",
             Self::Done => "done",
             Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
         }
     }
     pub fn is_finished(self) -> bool {
-        matches!(self, Self::Done | Self::Failed)
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
     }
 }
 
@@ -379,6 +388,7 @@ pub enum LifecycleKind {
     Create,
     Hibernate,
     Resume,
+    Terminate,
     Delete,
 }
 
@@ -388,6 +398,7 @@ impl LifecycleKind {
             Self::Create => "create",
             Self::Hibernate => "hibernate",
             Self::Resume => "resume",
+            Self::Terminate => "terminate",
             Self::Delete => "delete",
         }
     }
@@ -401,6 +412,7 @@ pub enum LifecycleTrigger {
     Message,
     Retry,
     Expiry,
+    Retention,
 }
 
 impl LifecycleTrigger {
@@ -411,6 +423,7 @@ impl LifecycleTrigger {
             Self::Message => "message",
             Self::Retry => "retry",
             Self::Expiry => "expiry",
+            Self::Retention => "retention",
         }
     }
 }

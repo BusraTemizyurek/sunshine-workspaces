@@ -16,7 +16,7 @@ export const WorkspaceRow = ({ ns, w }: { ns: string; w: WorkspaceSummary }) => 
   return (
     <Link
       to={href(`/w/${encodeURIComponent(w.key)}`, ns)}
-      className={w.state === "deleting" ? "row closed" : "row"}
+      className={w.state === "terminating" || w.state === "terminated" ? "row closed" : "row"}
     >
       <StatusDot state={w.state} />
       <span className="row-main">

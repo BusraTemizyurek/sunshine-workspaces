@@ -52,8 +52,9 @@ export const WorkspaceState = z.enum([
   "hibernating",
   "hibernated",
   "resuming",
-  "deleting",
+  "terminating",
   "failed",
+  "terminated",
 ]);
 export type WorkspaceState = z.infer<typeof WorkspaceState>;
 
@@ -140,6 +141,7 @@ export const MessageStatus = z.enum([
   "running",
   "done",
   "failed",
+  "cancelled",
 ]);
 export type MessageStatus = z.infer<typeof MessageStatus>;
 
@@ -347,6 +349,7 @@ export const LifecycleKind = z.enum([
   "create",
   "hibernate",
   "resume",
+  "terminate",
   "delete",
 ]);
 export type LifecycleKind = z.infer<typeof LifecycleKind>;
@@ -358,6 +361,7 @@ export const LifecycleTrigger = z.enum([
   "message",
   "retry",
   "expiry",
+  "retention",
 ]);
 export type LifecycleTrigger = z.infer<typeof LifecycleTrigger>;
 

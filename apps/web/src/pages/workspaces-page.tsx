@@ -17,8 +17,9 @@ const states: WorkspaceState[] = [
   "hibernating",
   "hibernated",
   "resuming",
-  "deleting",
+  "terminating",
   "failed",
+  "terminated",
 ];
 
 type ListState = {

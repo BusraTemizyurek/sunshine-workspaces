@@ -20,12 +20,15 @@ export const Conversation = ({
   ns,
   wsKey,
   waking = false,
+  ended = false,
   onStatus,
 }: {
   ns: string;
   wsKey: string;
   /** The box is hibernated or resuming, so a queued message is waiting for it to wake. */
   waking?: boolean;
+  /** Terminated: history only, no new messages. */
+  ended?: boolean;
   onStatus?: (status: MessageStatus | undefined) => void;
 }) => {
   const [view, setView] = useState<View>();
@@ -197,31 +200,35 @@ export const Conversation = ({
           <ThreadSkeleton />
         )}
       </div>
-      <form className="composer" onSubmit={onSubmit}>
-        <textarea
-          name="text"
-          aria-label="Message"
-          value={text}
-          placeholder="Ask the agent…  (Ctrl/⌘ + Enter to send)"
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              void onSubmit();
-            }
-          }}
-        />
-        {error ? (
-          <div className="form-error" role="alert">
-            {error}
+      {ended ? (
+        <p className="faint t-empty">This workspace is terminated; it takes no new messages.</p>
+      ) : (
+        <form className="composer" onSubmit={onSubmit}>
+          <textarea
+            name="text"
+            aria-label="Message"
+            value={text}
+            placeholder="Ask the agent…  (Ctrl/⌘ + Enter to send)"
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                void onSubmit();
+              }
+            }}
+          />
+          {error ? (
+            <div className="form-error" role="alert">
+              {error}
+            </div>
+          ) : null}
+          <div className="form-actions">
+            <button type="submit" className="btn primary" disabled={sending || !text.trim()}>
+              Send
+            </button>
           </div>
-        ) : null}
-        <div className="form-actions">
-          <button type="submit" className="btn primary" disabled={sending || !text.trim()}>
-            Send
-          </button>
-        </div>
-      </form>
+        </form>
+      )}
     </section>
   );
 };
