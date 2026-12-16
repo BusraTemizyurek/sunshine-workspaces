@@ -20,14 +20,14 @@ The server is configured in two places: **environment variables** for the proces
 
 ### Boxes
 
-| Variable                   | Default                                                                | Description                                                                                                                                                                           |
-| -------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WORKSPACES_INTERNAL_URL`  | `http://host.docker.internal:<internal port>`                          | The service URL as boxes reach it, passed to each box as `WORKSPACES_URL`. Must be a public `https` URL when any namespace uses `aca-sandbox`; the server refuses to start otherwise. |
-| `WORKSPACES_INTERNAL_HOST` | unset                                                                  | When set, the internal (agent host) API gets its own listener on this address, for example the `docker0` address `172.17.0.1`. Otherwise it shares the public listener.               |
-| `WORKSPACES_INTERNAL_PORT` | public port, or public port + 1 when `WORKSPACES_INTERNAL_HOST` is set | Port of the internal listener.                                                                                                                                                        |
-| `COPILOT_GITHUB_TOKEN`     | unset                                                                  | Passed to every box. Without `github.app` it authenticates Copilot CLI, `git` (https github.com) and `gh` in the box. Namespaces with `github.app` don't use it.                      |
-| `CLAUDE_CODE_OAUTH_TOKEN`  | unset                                                                  | Claude Code token (`claude setup-token`) for claude namespaces without `agent.token`. Boxes fetch it per message.                                                                     |
-| `WORKSPACES_AGENT_CMD`     | unset                                                                  | Passed through to every box: replaces the agent CLI with a shell snippet that gets the prompt as `$1`. For tests and development.                                                     |
+| Variable                   | Default                                                                | Description                                                                                                                                                                                   |
+| -------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WORKSPACES_INTERNAL_URL`  | `http://host.docker.internal:<internal port>`                          | The service URL as boxes reach it, passed to each box as `WORKSPACES_URL`. Must be a public `https` URL when any namespace uses `aca-sandbox`; the server refuses to start otherwise.         |
+| `WORKSPACES_INTERNAL_HOST` | unset                                                                  | When set, the internal (agent host) API gets its own listener on this address, for example the `docker0` address `172.17.0.1`. Otherwise it shares the public listener.                       |
+| `WORKSPACES_INTERNAL_PORT` | public port, or public port + 1 when `WORKSPACES_INTERNAL_HOST` is set | Port of the internal listener.                                                                                                                                                                |
+| `COPILOT_GITHUB_TOKEN`     | unset                                                                  | Passed to every box. Without `github.app` it authenticates Copilot CLI, `git` (https github.com) and `gh` in the box. Namespaces with `github.app` don't use it, unless `copilot` is `false`. |
+| `CLAUDE_CODE_OAUTH_TOKEN`  | unset                                                                  | Claude Code token (`claude setup-token`) for claude namespaces without `agent.token`. Boxes fetch it per message.                                                                             |
+| `WORKSPACES_AGENT_CMD`     | unset                                                                  | Passed through to every box: replaces the agent CLI with a shell snippet that gets the prompt as `$1`. For tests and development.                                                             |
 
 ### Storage
 
@@ -222,6 +222,9 @@ With `github.app`, boxes get a GitHub App installation token per message for Cop
 - `privateKey`: `{"env": "VAR"}` (literal `\n` become newlines) or `{"file": "path"}` to a PEM. Read once at startup; a missing key stops the server.
 - `installation`: `{"owner": "..."}` (organization, then user) or `{"id": 123}`.
 - `permissions`: the token's permissions. `organization_copilot_requests: read` is added when the namespace's agent is `copilot` (the default), so the app then needs that permission. Claude namespaces get the token for `git` and `gh` only.
+- `copilot` (default `true`): whether the app token also authenticates Copilot CLI. Set `false` for an app installed on a personal account.
+
+Only an app installed on an **organization** with the Copilot policy enabled can carry Copilot requests. On a personal account Copilot rejects the token ("Required policies have not been enabled by your administrator"). With `"copilot": false`, the token is minted without `organization_copilot_requests` and still used for `git` and `gh`, while Copilot CLI uses the server's `COPILOT_GITHUB_TOKEN`. Make that a fine-grained personal access token with only the **Copilot Requests** account permission, so it can't touch repositories.
 
 Tokens are minted per running message, refreshed during long turns, wiped from the box when the turn ends and revoked when the message finishes. Never put secrets in the config file itself; reference them with `env` or `file`.
 

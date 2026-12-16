@@ -865,11 +865,24 @@ impl AgentHost {
 
     /// A GitHub App token from `path` (a message's or init's), or `None` when the namespace has no app (404).
     async fn github_token(&self, path: &str) -> Res<Option<String>> {
-        self.fetch_token(path, "github-token").await
+        Ok(self.github_app_token(path).await?.map(|(t, _)| t))
+    }
+
+    /// Like `github_token`, plus whether the token also authenticates Copilot CLI.
+    async fn github_app_token(&self, path: &str) -> Res<Option<(String, bool)>> {
+        Ok(self
+            .fetch_body(path, "github-token")
+            .await?
+            .map(|(t, b)| (t, b.get("copilot").and_then(Value::as_bool) != Some(false))))
     }
 
     /// The `token` field `path` returns, or `None` on 404.
     async fn fetch_token(&self, path: &str, what: &str) -> Res<Option<String>> {
+        Ok(self.fetch_body(path, what).await?.map(|(t, _)| t))
+    }
+
+    /// The `token` field `path` returns with the whole body, or `None` on 404.
+    async fn fetch_body(&self, path: &str, what: &str) -> Res<Option<(String, Value)>> {
         let res = self.send(reqwest::Method::GET, path, None).await?;
         if res.status() == 404 {
             return Ok(None);
@@ -879,7 +892,7 @@ impl AgentHost {
         }
         let body: Value = res.json().await.map_err(|e| e.to_string())?;
         match body.get("token").and_then(Value::as_str) {
-            Some(t) if !t.is_empty() => Ok(Some(t.to_owned())),
+            Some(t) if !t.is_empty() => Ok(Some((t.to_owned(), body.clone()))),
             _ => Err(format!("{what}: no token in response")),
         }
     }
@@ -933,9 +946,17 @@ impl AgentHost {
 
     /// Lays out `dir` with the process's GitHub token: the namespace's GitHub App
     /// token from `token_path` (refreshed until `refresh` is triggered), else the
-    /// shared `COPILOT_GITHUB_TOKEN` the box inherited. Returns the env for the
-    /// process; empty when there is neither.
-    async fn credentials(&self, token_path: &str, dir: &Path, refresh: &Stop) -> Res<EnvChanges> {
+    /// shared `COPILOT_GITHUB_TOKEN` the box inherited. When the app token has no
+    /// Copilot access and `copilot` (the process is the copilot agent), Copilot CLI
+    /// keeps the shared token while git and `gh` use the app token. Returns the env
+    /// for the process; empty when there is neither.
+    async fn credentials(
+        &self,
+        token_path: &str,
+        dir: &Path,
+        refresh: &Stop,
+        copilot: bool,
+    ) -> Res<EnvChanges> {
         let env_var = |name: &str| {
             self.0
                 .opts
@@ -944,15 +965,16 @@ impl AgentHost {
                 .find(|(k, _)| k == name)
                 .map(|(_, v)| v.as_str())
         };
-        let (token, app) = match self.github_token(token_path).await? {
-            Some(token) => (token, true),
+        let (token, app, shared_copilot) = match self.github_app_token(token_path).await? {
+            Some((token, app_copilot)) => (token, true, copilot && !app_copilot),
             None => match env_var(SHARED_TOKEN_ENV).filter(|t| !t.is_empty()) {
-                Some(token) => (token.to_owned(), false),
+                Some(token) => (token.to_owned(), false, false),
                 None => return Ok(vec![]),
             },
         };
         let path = env_var("PATH").unwrap_or("");
-        let env = write_credentials(dir, &token, path).map_err(|e| e.to_string())?;
+        let env =
+            write_credentials(dir, &token, path, shared_copilot).map_err(|e| e.to_string())?;
         // The agent user reads the token through the askpass and helper scripts.
         if let Ok(Some(u)) = &self.0.run_as {
             if dir.starts_with(&self.0.credentials_root) {
@@ -1162,7 +1184,11 @@ impl AgentHost {
         let credentials = self.0.credentials_root.join(&id);
         let refresh = Stop::default();
         let token_path = format!("/messages/{}/github-token", encode(&id));
-        let outcome = match self.credentials(&token_path, &credentials, &refresh).await {
+        let copilot = self.0.opts.agent == Agent::Copilot;
+        let outcome = match self
+            .credentials(&token_path, &credentials, &refresh, copilot)
+            .await
+        {
             Ok(env) => match self.agent_token(&id).await {
                 Ok(token) => self.run_agent(&text, env, token.as_deref()).await,
                 Err(e) => Outcome {
@@ -1302,7 +1328,10 @@ impl AgentHost {
         let dir = self.0.opts.init_credentials_dir.clone();
         let result = match self.init_user() {
             Err(e) => json!({ "error": e }),
-            Ok(user) => match self.credentials("/init/github-token", &dir, &refresh).await {
+            Ok(user) => match self
+                .credentials("/init/github-token", &dir, &refresh, false)
+                .await
+            {
                 Ok(env) => self.run_init(command, env, user.as_ref()).await,
                 Err(e) => json!({ "error": format!("github token: {e}") }),
             },

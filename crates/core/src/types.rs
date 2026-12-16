@@ -361,6 +361,8 @@ pub enum MessageResult {
 pub struct GithubToken {
     pub token: String,
     pub expires_at: String,
+    /// The token authenticates Copilot CLI; otherwise it is for git and `gh` only.
+    pub copilot: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

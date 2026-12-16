@@ -98,13 +98,14 @@ struct Env {
 }
 
 async fn setup(routes: Vec<(&str, u16, Option<Value>)>, installation: Installation) -> Env {
-    setup_agent(routes, installation, crate::AgentKind::Copilot).await
+    setup_agent(routes, installation, crate::AgentKind::Copilot, true).await
 }
 
 async fn setup_agent(
     routes: Vec<(&str, u16, Option<Value>)>,
     installation: Installation,
     agent: crate::AgentKind,
+    copilot: bool,
 ) -> Env {
     let clock = ManualClock::at("2026-01-01T00:00:00Z");
     let (fetch, calls) = fake_github(routes);
@@ -119,6 +120,7 @@ async fn setup_agent(
                 .into_iter()
                 .collect(),
         ),
+        copilot,
     });
     let core = create_core(CoreDeps {
         now: clock.clock(),
@@ -170,10 +172,29 @@ async fn claude_namespaces_get_tokens_without_copilot_access() {
         vec![token_route()],
         Installation::Id(7.0),
         crate::AgentKind::Claude,
+        true,
     )
     .await;
     let t = e.core.github.token(&ctx(), "n", "w", &e.id).await.unwrap();
-    assert_eq!(t.token, "ghs_1");
+    assert_eq!((t.token.as_str(), t.copilot), ("ghs_1", false));
+    let calls = e.calls.lock().unwrap();
+    assert_eq!(
+        calls[0].body,
+        Some(json!({ "permissions": { "contents": "write" } }))
+    );
+}
+
+#[tokio::test]
+async fn apps_without_copilot_get_tokens_without_copilot_access() {
+    let e = setup_agent(
+        vec![token_route()],
+        Installation::Id(7.0),
+        crate::AgentKind::Copilot,
+        false,
+    )
+    .await;
+    let t = e.core.github.token(&ctx(), "n", "w", &e.id).await.unwrap();
+    assert!(!t.copilot);
     let calls = e.calls.lock().unwrap();
     assert_eq!(
         calls[0].body,
@@ -337,6 +358,7 @@ async fn init_tokens_need_a_running_init_and_are_revoked_when_it_finishes() {
         private_key: keys().0.clone(),
         installation: Installation::Id(7.0),
         permissions: None,
+        copilot: true,
     });
     let core = create_core(CoreDeps {
         now: clock.clock(),

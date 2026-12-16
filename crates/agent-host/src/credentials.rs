@@ -60,7 +60,14 @@ fn write_mode(path: &Path, content: &str, mode: u32) -> std::io::Result<()> {
 /// at use time so refreshes apply without restarting the agent. The shim is
 /// only written (and its dir put on PATH) when a real `gh` is on `path`.
 /// Returns the env changes to start the agent with.
-pub fn write_credentials(dir: &Path, token: &str, path: &str) -> std::io::Result<EnvChanges> {
+/// With `shared_copilot`, Copilot CLI keeps the inherited `COPILOT_GITHUB_TOKEN`
+/// (and gets no askpass) while git and `gh` use `token`.
+pub fn write_credentials(
+    dir: &Path,
+    token: &str,
+    path: &str,
+    shared_copilot: bool,
+) -> std::io::Result<EnvChanges> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     fs::set_permissions(dir, Permissions::from_mode(0o700))?;
     let token_file = dir.join("token");
@@ -91,11 +98,18 @@ pub fn write_credentials(dir: &Path, token: &str, path: &str) -> std::io::Result
         quote(&token_file)
     );
     let askpass = askpass.to_string_lossy().into_owned();
-    let mut env: EnvChanges = vec![
-        ("GITHUB_ASKPASS".into(), Some(askpass.clone())),
-        // Undocumented in Copilot CLI: it runs this to get its GitHub token.
-        ("CAPI_OAUTH_TOKEN_ASKPASS".into(), Some(askpass)),
-    ];
+    let mut env: EnvChanges = if shared_copilot {
+        vec![
+            ("GITHUB_ASKPASS".into(), None),
+            ("CAPI_OAUTH_TOKEN_ASKPASS".into(), None),
+        ]
+    } else {
+        vec![
+            ("GITHUB_ASKPASS".into(), Some(askpass.clone())),
+            // Undocumented in Copilot CLI: it runs this to get its GitHub token.
+            ("CAPI_OAUTH_TOKEN_ASKPASS".into(), Some(askpass)),
+        ]
+    };
     if gh.is_some() {
         let bin = bin.to_string_lossy();
         let value = if path.is_empty() {
@@ -115,7 +129,12 @@ pub fn write_credentials(dir: &Path, token: &str, path: &str) -> std::io::Result
     ] {
         env.push((k.into(), Some(v.into())));
     }
-    env.extend(TOKEN_ENV_VARS.iter().map(|n| (n.to_string(), None)));
+    env.extend(
+        TOKEN_ENV_VARS
+            .iter()
+            .filter(|n| !(shared_copilot && **n == SHARED_TOKEN_ENV))
+            .map(|n| (n.to_string(), None)),
+    );
     Ok(env)
 }
 
@@ -165,7 +184,8 @@ mod tests {
         let root = scratch("no-gh");
         let empty = root.join("empty");
         fs::create_dir(&empty).unwrap();
-        let env = write_credentials(&root.join("creds"), "ghs_x", empty.to_str().unwrap()).unwrap();
+        let env = write_credentials(&root.join("creds"), "ghs_x", empty.to_str().unwrap(), false)
+            .unwrap();
         assert!(!env.iter().any(|(k, _)| k == "PATH"));
         assert!(!root.join("creds/bin").exists());
     }
@@ -184,7 +204,7 @@ mod tests {
         let dir = root.join("creds");
         let bin = dir.join("bin");
         let path = format!("{}:{}", bin.display(), real.display());
-        let env = write_credentials(&dir, "ghs_x", &path).unwrap();
+        let env = write_credentials(&dir, "ghs_x", &path, false).unwrap();
         let (_, p) = env.iter().find(|(k, _)| k == "PATH").unwrap();
         assert!(p
             .as_ref()

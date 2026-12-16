@@ -112,7 +112,7 @@ Boxes call `/internal/v1/namespaces/{ns}/workspaces/{key}/…` with
   `failed`. Posting the same result again returns `200` (the host retries
   after a lost reply); any other result for a finished message, e.g. one
   already failed as lost, returns `409`.
-- `GET messages/{id}/github-token` returns `{token, expiresAt}`, a fresh
+- `GET messages/{id}/github-token` returns `{token, expiresAt, copilot}`, a fresh
   GitHub App installation token for the running message (`Cache-Control:
   no-store`). `404` if the namespace has no `github.app`, `409` if the
   message is not running, `503` if GitHub fails.
@@ -229,8 +229,12 @@ before expiry. With `installation.owner` it looks up the installation
 5 minutes; a missing installation is not cached. It mints with
 `POST /app/installations/{id}/access_tokens`, permissions = configured
 `permissions`, plus `organization_copilot_requests: read` when the namespace's
-agent is `copilot`; claude namespaces get the same token for git and `gh`
-only. Tokens are tracked
+agent is `copilot` and `github.app.copilot` is not `false`; the response's
+`copilot` says whether it was added. Claude namespaces get the same token for
+git and `gh` only. Only an app installed on an **organization** with the
+Copilot policy enabled can carry Copilot requests; on a personal account
+Copilot rejects the token ("Required policies have not been enabled by your
+administrator"), so such apps set `copilot: false`. Tokens are tracked
 per message and revoked (`DELETE /installation/token`; `204` or `401` is
 success) best effort when the message finishes, however it finished. `fetch`
 is injected (`createCore({ fetch })`).
@@ -252,6 +256,13 @@ with the token (0600), an askpass script (`exec cat -- <token file>`), and a
   dir). If no `gh` is on `PATH`, no shim is written and `PATH` is unchanged.
 - `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` removed, so no token
   sits in the agent's env.
+
+Exception: when the App token has no Copilot access (`copilot: false`) and the
+agent is copilot, the turn keeps the inherited `COPILOT_GITHUB_TOKEN` for
+Copilot CLI and gets no askpass variables; git (helper) and `gh` (shim) still
+use the App token, and `GH_TOKEN`/`GITHUB_TOKEN` are still removed. Init never
+keeps it. The shared token should then be a fine-grained PAT with only the
+Copilot Requests account permission.
 
 While the turn runs the host refreshes the file every 45 min (write + atomic
 rename, only while the dir exists); a failed refresh retries after 30 s,

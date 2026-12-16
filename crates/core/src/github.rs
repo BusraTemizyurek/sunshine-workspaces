@@ -28,8 +28,11 @@ pub struct GithubAppDef {
     pub private_key: String,
     pub installation: Installation,
     /// Installation token permissions; `organization_copilot_requests: read` is added
-    /// when the namespace runs the copilot agent.
+    /// when `copilot` is set and the namespace runs the copilot agent.
     pub permissions: Option<IndexMap<String, String>>,
+    /// Whether the token authenticates Copilot CLI too. Only org installations can
+    /// carry Copilot requests; with `false` Copilot uses the shared COPILOT_GITHUB_TOKEN.
+    pub copilot: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,7 +131,7 @@ struct State {
 struct Inner {
     store: Store,
     apps: HashMap<String, GithubAppDef>,
-    /// Namespaces running the copilot agent; their tokens get Copilot access.
+    /// Namespaces whose tokens get Copilot access (copilot agent and `app.copilot`).
     copilot: HashSet<String>,
     fetch: Fetch,
     now: Clock,
@@ -268,7 +271,8 @@ impl Github {
         for (k, v) in app.permissions.iter().flatten() {
             permissions.insert(k.clone(), json!(v));
         }
-        if self.0.copilot.contains(ns) {
+        let copilot = self.0.copilot.contains(ns);
+        if copilot {
             permissions.insert("organization_copilot_requests".into(), json!("read"));
         }
         let body = stringify(&json!({ "permissions": permissions }));
@@ -311,6 +315,7 @@ impl Github {
         Ok(Ok(GithubToken {
             token: token.into(),
             expires_at: expires_at.into(),
+            copilot,
         }))
     }
 

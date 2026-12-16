@@ -255,6 +255,7 @@ struct AppConfig {
     private_key: SecretRef,
     installation: Installation,
     permissions: Option<IndexMap<String, String>>,
+    copilot: bool,
 }
 
 fn github_app(issues: &mut Issues, v: Option<&Value>, path: &[String]) -> Option<AppConfig> {
@@ -263,7 +264,13 @@ fn github_app(issues: &mut Issues, v: Option<&Value>, path: &[String]) -> Option
         issues,
         v,
         path,
-        &["appId", "privateKey", "installation", "permissions"],
+        &[
+            "appId",
+            "privateKey",
+            "installation",
+            "permissions",
+            "copilot",
+        ],
     )?;
     let app_id = positive_int(issues, map.get("appId"), &at(path, "appId"));
     let private_key = secret_ref(issues, map.get("privateKey"), &at(path, "privateKey"));
@@ -284,6 +291,14 @@ fn github_app(issues: &mut Issues, v: Option<&Value>, path: &[String]) -> Option
     let permissions = map
         .get("permissions")
         .map(|p| string_map(issues, p, &at(path, "permissions")));
+    let copilot = match map.get("copilot") {
+        None => true,
+        Some(Value::Bool(b)) => *b,
+        got => {
+            expected(issues, &at(path, "copilot"), "boolean", got);
+            true
+        }
+    };
     if issues.0.len() != before {
         return None;
     }
@@ -292,6 +307,7 @@ fn github_app(issues: &mut Issues, v: Option<&Value>, path: &[String]) -> Option
         private_key: private_key?,
         installation: installation?,
         permissions: permissions.flatten(),
+        copilot,
     })
 }
 
@@ -490,6 +506,7 @@ pub fn parse_config(raw: &Value, read_secret: ReadSecret<'_>) -> Result<Vec<Name
                         private_key,
                         installation: app.installation,
                         permissions: app.permissions,
+                        copilot: app.copilot,
                     });
                 }
                 Ok(def)
@@ -695,8 +712,17 @@ mod tests {
                 private_key: "pem:KEY".into(),
                 installation: Installation::Owner("acme".into()),
                 permissions: None,
+                copilot: true,
             })
         );
+        let defs = parse_config(
+            &json!({"namespaces": {"a": {"box": {"type": "fake"}, "github": {"app": {"appId": 1, "privateKey": {"env": "KEY"}, "installation": {"id": 2}, "copilot": false}}}}}),
+            &read,
+        )
+        .unwrap();
+        assert!(!defs[0].github_app.as_ref().unwrap().copilot);
+        let e = parse(json!({"namespaces": {"a": {"box": {"type": "fake"}, "github": {"app": {"appId": 1, "privateKey": {"env": "KEY"}, "installation": {"id": 2}, "copilot": "no"}}}}})).unwrap_err();
+        assert!(e.contains("github.app.copilot"), "{e}");
     }
 
     #[test]

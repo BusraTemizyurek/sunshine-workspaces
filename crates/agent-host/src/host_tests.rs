@@ -76,9 +76,11 @@ async fn fake_service(
                         tokens.front().cloned()
                     };
                     return match token {
-                        Some(token) => {
-                            ok(json!({"token": token, "expiresAt": "2026-01-01T01:00:00Z"}))()
-                        }
+                        // `git:` marks a token without Copilot access.
+                        Some(token) => match token.strip_prefix("git:") {
+                            Some(t) => ok(json!({"token": t, "expiresAt": "2026-01-01T01:00:00Z", "copilot": false}))(),
+                            None => ok(json!({"token": token, "expiresAt": "2026-01-01T01:00:00Z", "copilot": true}))(),
+                        },
                         None => StatusCode::NOT_FOUND.into_response(),
                     };
                 }
@@ -505,6 +507,40 @@ async fn hands_the_agent_github_app_credentials_via_files_refreshes_and_removes_
     let dir = answer.lines().find_map(|l| l.strip_prefix("dir=")).unwrap();
     assert!(dir.starts_with(s.home.to_str().unwrap()));
     assert!(!Path::new(dir).exists());
+}
+
+#[tokio::test]
+async fn keeps_the_shared_token_for_copilot_only_when_the_app_token_has_no_copilot_access() {
+    let bin = fake_cli("git-only-gh-bin", "gh", r#"echo "gh GH_TOKEN=$GH_TOKEN""#);
+    let cmd = [
+        r#"echo "copilot=[$COPILOT_GITHUB_TOKEN] env=[$GH_TOKEN$GITHUB_TOKEN]""#,
+        r#"echo "askpass=[$CAPI_OAUTH_TOKEN_ASKPASS$GITHUB_ASKPASS]""#,
+        "gh auth status",
+        r#"printf "protocol=https\nhost=github.com\n\n" | git credential fill"#,
+    ]
+    .join("; ");
+    let s = setup(
+        "git-only-app",
+        vec![message("m1", "hi"), ok(json!({}))],
+        Some(&cmd),
+        Extra {
+            env: vec![("COPILOT_GITHUB_TOKEN", "pat"), ("GH_TOKEN", "pat")],
+            github_tokens: vec!["git:ghs_one"],
+            path: Some(bin),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(s.host.step().await);
+    let result = s.svc.result();
+    let answer = result["answer"].as_str().unwrap();
+    assert!(answer.contains("copilot=[pat] env=[]"), "{answer}");
+    assert!(answer.contains("askpass=[]"), "{answer}");
+    assert!(answer.contains("gh GH_TOKEN=ghs_one"), "{answer}");
+    assert!(
+        answer.contains("username=x-access-token\npassword=ghs_one"),
+        "{answer}"
+    );
 }
 
 #[tokio::test]

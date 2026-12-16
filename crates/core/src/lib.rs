@@ -234,7 +234,9 @@ pub fn create_core(deps: CoreDeps) -> Core {
         .collect();
     let copilot = defs
         .values()
-        .filter(|n| n.agent == AgentKind::Copilot)
+        .filter(|n| {
+            n.agent == AgentKind::Copilot && n.github_app.as_ref().is_some_and(|a| a.copilot)
+        })
         .map(|n| n.name.clone())
         .collect();
     let github = github::Github::new(
