@@ -98,9 +98,18 @@ struct Env {
 }
 
 async fn setup(routes: Vec<(&str, u16, Option<Value>)>, installation: Installation) -> Env {
+    setup_agent(routes, installation, crate::AgentKind::Copilot).await
+}
+
+async fn setup_agent(
+    routes: Vec<(&str, u16, Option<Value>)>,
+    installation: Installation,
+    agent: crate::AgentKind,
+) -> Env {
     let clock = ManualClock::at("2026-01-01T00:00:00Z");
     let (fetch, calls) = fake_github(routes);
     let mut n = NamespaceDef::new("n", ws_box::BoxSettings::new("fake", "img"));
+    n.agent = agent;
     n.github_app = Some(GithubAppDef {
         app_id: 42.0,
         private_key: keys().0.clone(),
@@ -153,6 +162,23 @@ fn signs_rs256_jwt() {
     let sig = rsa::pkcs1v15::Signature::try_from(sig.as_slice()).unwrap();
     vk.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
         .unwrap();
+}
+
+#[tokio::test]
+async fn claude_namespaces_get_tokens_without_copilot_access() {
+    let e = setup_agent(
+        vec![token_route()],
+        Installation::Id(7.0),
+        crate::AgentKind::Claude,
+    )
+    .await;
+    let t = e.core.github.token(&ctx(), "n", "w", &e.id).await.unwrap();
+    assert_eq!(t.token, "ghs_1");
+    let calls = e.calls.lock().unwrap();
+    assert_eq!(
+        calls[0].body,
+        Some(json!({ "permissions": { "contents": "write" } }))
+    );
 }
 
 fn paths(calls: &Calls) -> Vec<String> {

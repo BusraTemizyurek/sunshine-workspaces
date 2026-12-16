@@ -330,7 +330,7 @@ fn agent(issues: &mut Issues, v: &Value, path: &[String]) -> Option<AgentConfig>
     };
     let token = match map.get("token") {
         None => None,
-        // Copilot authenticates through `copilot.githubApp` or COPILOT_GITHUB_TOKEN.
+        // Copilot authenticates through `github.app` or COPILOT_GITHUB_TOKEN.
         Some(_) if kind != AgentKind::Claude => {
             issues.add(&at(path, "token"), "Only a claude agent takes a token");
             return None;
@@ -357,7 +357,7 @@ fn namespace(issues: &mut Issues, name: &str, v: &Value, path: &[String]) -> Opt
             "defaultTtl",
             "idleTimeout",
             "labels",
-            "copilot",
+            "github",
             "init",
             "agent",
         ],
@@ -381,13 +381,13 @@ fn namespace(issues: &mut Issues, name: &str, v: &Value, path: &[String]) -> Opt
         None => Some(None),
         Some(v) => non_empty(issues, Some(v), &at(path, "init")).map(Some),
     };
-    let app = match map.get("copilot") {
+    let app = match map.get("github") {
         None => None,
-        Some(c) => {
-            let cpath = at(path, "copilot");
-            strict(issues, Some(c), &cpath, &["githubApp"])
-                .and_then(|m| m.get("githubApp"))
-                .and_then(|a| github_app(issues, Some(a), &at(&cpath, "githubApp")))
+        Some(g) => {
+            let gpath = at(path, "github");
+            strict(issues, Some(g), &gpath, &["app"])
+                .and_then(|m| m.get("app"))
+                .and_then(|a| github_app(issues, Some(a), &at(&gpath, "app")))
         }
     };
     let agent = match map.get("agent") {
@@ -481,7 +481,7 @@ pub fn parse_config(raw: &Value, read_secret: ReadSecret<'_>) -> Result<Vec<Name
                 if let Some(app) = app {
                     let private_key = read_secret(&app.private_key).map_err(|e| {
                         format!(
-                            "Namespace '{}': could not read copilot.githubApp.privateKey: {e}",
+                            "Namespace '{}': could not read github.app.privateKey: {e}",
                             def.name
                         )
                     })?;
@@ -582,6 +582,11 @@ mod tests {
         let e = parse(json!({"namespaces": {"a": {"box": {"type": "fake"}, "agent": {"type": "codex", "user": "node"}}}})).unwrap_err();
         assert!(e.contains("expected one of \"copilot\"|\"claude\""), "{e}");
         assert!(e.contains("Unrecognized key: \"user\""), "{e}");
+        let e = parse(
+            json!({"namespaces": {"a": {"box": {"type": "fake"}, "copilot": {"githubApp": {}}}}}),
+        )
+        .unwrap_err();
+        assert!(e.contains("Unrecognized key: \"copilot\""), "{e}");
     }
 
     #[test]
@@ -679,7 +684,7 @@ mod tests {
             SecretRef::File(_) => Ok(String::new()),
         };
         let defs = parse_config(
-            &json!({"namespaces": {"a": {"box": {"type": "fake"}, "copilot": {"githubApp": {"appId": 1, "privateKey": {"env": "KEY"}, "installation": {"owner": "acme"}}}}}}),
+            &json!({"namespaces": {"a": {"box": {"type": "fake"}, "github": {"app": {"appId": 1, "privateKey": {"env": "KEY"}, "installation": {"owner": "acme"}}}}}}),
             &read,
         )
         .unwrap();
@@ -696,10 +701,10 @@ mod tests {
 
     #[test]
     fn reports_a_secret_that_cannot_be_read() {
-        let e = parse(json!({"namespaces": {"a": {"box": {"type": "fake"}, "copilot": {"githubApp": {"appId": 1, "privateKey": {"file": "/x"}, "installation": {"id": 2}}}}}})).unwrap_err();
+        let e = parse(json!({"namespaces": {"a": {"box": {"type": "fake"}, "github": {"app": {"appId": 1, "privateKey": {"file": "/x"}, "installation": {"id": 2}}}}}})).unwrap_err();
         assert_eq!(
             e,
-            "Namespace 'a': could not read copilot.githubApp.privateKey: Secrets are not available"
+            "Namespace 'a': could not read github.app.privateKey: Secrets are not available"
         );
     }
 }

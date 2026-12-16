@@ -1,7 +1,7 @@
 //! Mints short-lived GitHub App installation tokens per message and revokes
 //! them when the message finishes. Revocation is best effort.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -21,13 +21,14 @@ pub enum Installation {
     Id(f64),
 }
 
-/// A GitHub App that mints Copilot tokens for a namespace. `private_key` is the resolved PEM.
+/// A GitHub App that mints git, `gh` and Copilot tokens for a namespace. `private_key` is the resolved PEM.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GithubAppDef {
     pub app_id: f64,
     pub private_key: String,
     pub installation: Installation,
-    /// Installation token permissions; `organization_copilot_requests: read` is always added.
+    /// Installation token permissions; `organization_copilot_requests: read` is added
+    /// when the namespace runs the copilot agent.
     pub permissions: Option<IndexMap<String, String>>,
 }
 
@@ -127,6 +128,8 @@ struct State {
 struct Inner {
     store: Store,
     apps: HashMap<String, GithubAppDef>,
+    /// Namespaces running the copilot agent; their tokens get Copilot access.
+    copilot: HashSet<String>,
     fetch: Fetch,
     now: Clock,
     api_url: String,
@@ -146,6 +149,7 @@ impl Github {
     pub fn new(
         store: Store,
         apps: HashMap<String, GithubAppDef>,
+        copilot: HashSet<String>,
         fetch: Fetch,
         now: Clock,
         api_url: String,
@@ -153,6 +157,7 @@ impl Github {
         Github(Arc::new(Inner {
             store,
             apps,
+            copilot,
             fetch,
             now,
             api_url,
@@ -263,7 +268,9 @@ impl Github {
         for (k, v) in app.permissions.iter().flatten() {
             permissions.insert(k.clone(), json!(v));
         }
-        permissions.insert("organization_copilot_requests".into(), json!("read"));
+        if self.0.copilot.contains(ns) {
+            permissions.insert("organization_copilot_requests".into(), json!("read"));
+        }
         let body = stringify(&json!({ "permissions": permissions }));
         let res = self
             .call(

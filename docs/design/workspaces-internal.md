@@ -114,7 +114,7 @@ Boxes call `/internal/v1/namespaces/{ns}/workspaces/{key}/…` with
   already failed as lost, returns `409`.
 - `GET messages/{id}/github-token` returns `{token, expiresAt}`, a fresh
   GitHub App installation token for the running message (`Cache-Control:
-  no-store`). `404` if the namespace has no `copilot.githubApp`, `409` if the
+  no-store`). `404` if the namespace has no `github.app`, `409` if the
   message is not running, `503` if GitHub fails.
 - `GET messages/{id}/agent-token` returns `{token}`, the namespace's agent
   token (Claude Code's: its `agent.token`, else the server's
@@ -197,7 +197,7 @@ messages and the agent fetches it.
   is only what the image put there; on a fresh default image it is empty. A box without the user fails init
   (`agent user 'agent' does not exist in the box`) rather than running it as
   root.
-- Credentials: with `copilot.githubApp`, the host fetches `GET
+- Credentials: with `github.app`, the host fetches `GET
   init/github-token` and lays out the same askpass/credential-helper/`gh` shim
   as for a turn, in a dir outside `/work` (given to the agent user), refreshed
   while the command runs and wiped before it posts the result. Without an app
@@ -222,13 +222,15 @@ messages and the agent fetches it.
 ## GitHub App tokens
 
 `core.github` (`crates/core/src/github.rs`) mints tokens for namespaces with
-`copilot.githubApp`. It signs an RS256 app JWT (`iat` = now − 60 s, `exp` = now
+`github.app`. It signs an RS256 app JWT (`iat` = now − 60 s, `exp` = now
 + 9 min, `iss` = app id) with `jsonwebtoken` and reuses it until 2 minutes
 before expiry. With `installation.owner` it looks up the installation
 (`GET /orgs/{owner}/installation`, then `/users/{owner}/installation`), cached
 5 minutes; a missing installation is not cached. It mints with
 `POST /app/installations/{id}/access_tokens`, permissions = configured
-`permissions` plus `organization_copilot_requests: read`. Tokens are tracked
+`permissions`, plus `organization_copilot_requests: read` when the namespace's
+agent is `copilot`; claude namespaces get the same token for git and `gh`
+only. Tokens are tracked
 per message and revoked (`DELETE /installation/token`; `204` or `401` is
 success) best effort when the message finishes, however it finished. `fetch`
 is injected (`createCore({ fetch })`).
@@ -418,7 +420,7 @@ once at startup; the server refuses to start on any error.
   activity before the reaper hibernates it.
 - `init` (optional): a shell command run once in each new box before the
   first turn. See "Init command".
-- `copilot.githubApp` (optional): `{appId, privateKey, installation,
+- `github.app` (optional): `{appId, privateKey, installation,
   permissions?}`. `privateKey` is a reference, `{"env": "VAR"}` or
   `{"file": "path"}`, resolved by `main.rs`; config never holds secrets.
   `installation` is `{"owner": "org-or-user"}` or `{"id": 123}`. See

@@ -22,7 +22,7 @@ Run with `pnpm server` (`cargo run -p ws-server --bin workspaces-server`). The r
 - `WORKSPACES_DB_PATH` (`./data/workspaces.db`): SQLite file; its directory is created if missing. Session logs go to `transcripts/` next to it (in memory when the path is `:memory:`). Before serving, the server moves session logs stored in SQLite by older versions into those files once.
 - `WORKSPACES_INTERNAL_URL` (`http://host.docker.internal:<internal port>`): the service URL as boxes reach it, passed to each box as `WORKSPACES_URL`.
 - `WORKSPACES_INTERNAL_HOST`, `WORKSPACES_INTERNAL_PORT` (port + 1): when the host is set, the internal (agent host) API gets its own listener there, e.g. the docker0 address. Otherwise it shares the public listener.
-- `COPILOT_GITHUB_TOKEN`, `WORKSPACES_AGENT_CMD`: passed through to every box when set. Namespaces with `copilot.githubApp` use per-message GitHub App tokens instead; their agent host strips `COPILOT_GITHUB_TOKEN`.
+- `COPILOT_GITHUB_TOKEN`, `WORKSPACES_AGENT_CMD`: passed through to every box when set. Namespaces with `github.app` use per-message GitHub App tokens instead; their agent host strips `COPILOT_GITHUB_TOKEN`.
 - `CLAUDE_CODE_OAUTH_TOKEN`: the Claude token of claude namespaces without their own `agent.token`. It is not passed to boxes: like `agent.token`, a box fetches it per running message from `GET …/messages/{id}/agent-token`, so no box env or container settings hold it.
 - `WORKSPACES_SWEEP_INTERVAL_MS` (60000): how often expired workspaces (past `expiresAt`) are deleted; it also runs once at startup. Before serving, the server backfills the expiry index once for workspaces stored before it existed.
 - `WORKSPACES_REAPER_INTERVAL_MS` (30000): how often the reaper sweeps; it also sweeps once at startup and stops cleanly on SIGTERM/SIGINT. Before serving, the server backfills namespace metrics totals once for messages stored before they existed (a no-op afterwards).
@@ -59,11 +59,11 @@ Namespaces are declared in a JSON file and are read-only over the API (only `GET
 - `init` (optional): a shell command the agent host runs once in each new box, in `/work` before the first turn, e.g. `"git clone --depth 1 https://github.com/o/r.git . && pnpm install"`. Messages wait for it; if it fails they fail. Fixed 15 min timeout. See "Init command" in `docs/design/workspaces-internal.md`.
 - `agent` (optional): `{"type": "copilot" | "claude", "token"?}`, the agent CLI the namespace's boxes run (default `copilot`). Boxes get it as `WORKSPACES_AGENT` at create, so a change applies to new workspaces only. The agent always runs as the box image's non-root `agent` user; see `crates/agent-host/README.md`. `token` (claude only) is `{"env": "VAR"}` or `{"file": "path"}` to the namespace's Claude OAuth token (`claude setup-token`); it is read once at startup (trimmed; missing or empty stops the server) and never sent at create: the box fetches it per running message from `GET …/messages/{id}/agent-token`. Without it the namespace uses the server's `CLAUDE_CODE_OAUTH_TOKEN`, handed out the same way.
 
-- `copilot.githubApp` (optional): boxes get per-message GitHub App installation tokens for Copilot, git and `gh` instead of `COPILOT_GITHUB_TOKEN`:
+- `github.app` (optional): boxes get per-message GitHub App installation tokens for Copilot, git and `gh` instead of `COPILOT_GITHUB_TOKEN`:
 
   ```json
-  "copilot": {
-    "githubApp": {
+  "github": {
+    "app": {
       "appId": 123456,
       "privateKey": { "env": "GITHUB_APP_PRIVATE_KEY" },
       "installation": { "owner": "my-org" },
@@ -72,7 +72,7 @@ Namespaces are declared in a JSON file and are read-only over the API (only `GET
   }
   ```
 
-  `privateKey` is `{"env": "VAR"}` (literal `\n` become newlines) or `{"file": "path"}` to a PEM; it is read once at startup and a missing key stops the server. `installation` is `{"owner": "..."}` (org, then user) or `{"id": 123}`. `organization_copilot_requests: read` is always added to `permissions`. The app needs that permission. Boxes fetch tokens from `GET /internal/v1/…/messages/{id}/github-token`.
+  `privateKey` is `{"env": "VAR"}` (literal `\n` become newlines) or `{"file": "path"}` to a PEM; it is read once at startup and a missing key stops the server. `installation` is `{"owner": "..."}` (org, then user) or `{"id": 123}`. `organization_copilot_requests: read` is added to `permissions` when `agent.type` is `copilot` (the default); the app then needs that permission. Claude namespaces get the token for git and `gh` only. Boxes fetch tokens from `GET /internal/v1/…/messages/{id}/github-token`.
 
 The file is validated at startup; any error stops the server with a message listing each problem. Without the file, the server runs one `default` namespace on Docker `workspaces/default:dev` (or the fake box with `WORKSPACES_BOX=fake`).
 

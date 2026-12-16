@@ -109,4 +109,4 @@ A namespace can set `init`, a shell command the agent host runs once in each new
 
 ## GitHub App tokens
 
-Instead of one shared `COPILOT_GITHUB_TOKEN`, a namespace can configure `copilot.githubApp`. Before each turn the box fetches a short-lived installation token for that message; Copilot, `git` and `gh` use it, and it is revoked when the message finishes. See [Configuration](configuration.md#github-app-tokens).
+Instead of one shared `COPILOT_GITHUB_TOKEN`, a namespace can configure `github.app`. Before each turn the box fetches a short-lived installation token for that message; Copilot, `git` and `gh` use it, and it is revoked when the message finishes. See [Configuration](configuration.md#github-app-tokens).

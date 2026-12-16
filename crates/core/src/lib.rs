@@ -232,9 +232,15 @@ pub fn create_core(deps: CoreDeps) -> Core {
         .values()
         .filter_map(|n| n.github_app.clone().map(|a| (n.name.clone(), a)))
         .collect();
+    let copilot = defs
+        .values()
+        .filter(|n| n.agent == AgentKind::Copilot)
+        .map(|n| n.name.clone())
+        .collect();
     let github = github::Github::new(
         deps.store.clone(),
         apps,
+        copilot,
         deps.fetch.unwrap_or_else(github::default_fetch),
         deps.now.clone(),
         "https://api.github.com".into(),

@@ -19,7 +19,8 @@ pub struct NamespaceDef {
     /// `None` never. Config defaults it to `PT15M`.
     pub idle_timeout: Option<String>,
     pub box_settings: BoxSettings,
-    /// How boxes authenticate Copilot; without it they use the server's COPILOT_GITHUB_TOKEN.
+    /// How boxes authenticate git, `gh` and Copilot; without it they use the server's
+    /// COPILOT_GITHUB_TOKEN.
     pub github_app: Option<GithubAppDef>,
     /// Shell command the agent host runs once in a new box, before the first message.
     pub init: Option<String>,

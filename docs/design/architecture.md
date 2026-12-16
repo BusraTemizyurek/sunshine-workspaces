@@ -137,10 +137,10 @@ only creates, hibernates, resumes and destroys boxes; everything else
   log yet; it shows the turn's answer instead.
 - The service allows one running message per workspace and returns it again
   from `next`, so a restarted host resumes it.
-- Copilot auth: a namespace with `copilot.githubApp` in config gets a
+- GitHub auth: a namespace with `github.app` in config gets a
   short-lived GitHub App installation token per message from the internal
   API (refreshed every 45 min, revoked when the message ends). The host hands
-  it to Copilot CLI, git and `gh` through files, never env. Other namespaces
+  it to git, `gh` and (copilot agent) Copilot CLI through files, never env. Other namespaces
   still get the server's `COPILOT_GITHUB_TOKEN` passed through, which the
   host hands to Copilot CLI, git and `gh` through the same files. See
   "GitHub App tokens" in `workspaces-internal.md`.

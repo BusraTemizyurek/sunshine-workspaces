@@ -25,7 +25,7 @@ The server is configured in two places: **environment variables** for the proces
 | `WORKSPACES_INTERNAL_URL`  | `http://host.docker.internal:<internal port>`                          | The service URL as boxes reach it, passed to each box as `WORKSPACES_URL`. Must be a public `https` URL when any namespace uses `aca-sandbox`; the server refuses to start otherwise. |
 | `WORKSPACES_INTERNAL_HOST` | unset                                                                  | When set, the internal (agent host) API gets its own listener on this address, for example the `docker0` address `172.17.0.1`. Otherwise it shares the public listener.               |
 | `WORKSPACES_INTERNAL_PORT` | public port, or public port + 1 when `WORKSPACES_INTERNAL_HOST` is set | Port of the internal listener.                                                                                                                                                        |
-| `COPILOT_GITHUB_TOKEN`     | unset                                                                  | Passed to every box. Without `copilot.githubApp` it authenticates Copilot CLI, `git` (https github.com) and `gh` in the box. Namespaces with `copilot.githubApp` don't use it.        |
+| `COPILOT_GITHUB_TOKEN`     | unset                                                                  | Passed to every box. Without `github.app` it authenticates Copilot CLI, `git` (https github.com) and `gh` in the box. Namespaces with `github.app` don't use it.                      |
 | `CLAUDE_CODE_OAUTH_TOKEN`  | unset                                                                  | Claude Code token (`claude setup-token`) for claude namespaces without `agent.token`. Boxes fetch it per message.                                                                     |
 | `WORKSPACES_AGENT_CMD`     | unset                                                                  | Passed through to every box: replaces the agent CLI with a shell snippet that gets the prompt as `$1`. For tests and development.                                                     |
 
@@ -105,15 +105,15 @@ Names match `^[a-z0-9][a-z0-9-]{0,62}$`, and at least one namespace is required.
 
 ### Namespace fields
 
-| Field               | Default               | Description                                                                                                          |
-| ------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `box`               | required              | Box type and its settings; see [box types](#box-types).                                                              |
-| `agent`             | `{"type": "copilot"}` | `{"type": "copilot"}` or `{"type": "claude"}`. Fixed per workspace at create, so a change applies to new workspaces. |
-| `defaultTtl`        | `P14D`                | TTL for workspaces created without one. ISO 8601 duration or shorthand `7d`, `12h`, `30m`, `45s`.                    |
-| `idleTimeout`       | `PT15M`               | Hibernate a ready workspace after this long without activity. Same formats; `0` or `"never"` disables it.            |
-| `labels`            | `{}`                  | String labels shown on the namespace.                                                                                |
-| `init`              | unset                 | Shell command run once in each new box as the `agent` user; see [init command](#init-command).                       |
-| `copilot.githubApp` | unset                 | Per-message GitHub App tokens; see [below](#github-app-tokens).                                                      |
+| Field         | Default               | Description                                                                                                          |
+| ------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `box`         | required              | Box type and its settings; see [box types](#box-types).                                                              |
+| `agent`       | `{"type": "copilot"}` | `{"type": "copilot"}` or `{"type": "claude"}`. Fixed per workspace at create, so a change applies to new workspaces. |
+| `defaultTtl`  | `P14D`                | TTL for workspaces created without one. ISO 8601 duration or shorthand `7d`, `12h`, `30m`, `45s`.                    |
+| `idleTimeout` | `PT15M`               | Hibernate a ready workspace after this long without activity. Same formats; `0` or `"never"` disables it.            |
+| `labels`      | `{}`                  | String labels shown on the namespace.                                                                                |
+| `init`        | unset                 | Shell command run once in each new box as the `agent` user; see [init command](#init-command).                       |
+| `github.app`  | unset                 | Per-message GitHub App tokens; see [below](#github-app-tokens).                                                      |
 
 A `claude` agent can take its own token instead of the server's `CLAUDE_CODE_OAUTH_TOKEN`: `"agent": {"type": "claude", "token": {"file": "/run/secrets/claude-token"}}` (or `{"env": "VAR"}`). It is read once at startup. Either token is handed to a box only for a running message, never stored in its env or container settings, and the agent gets it on a pipe, never in its env.
 
@@ -185,11 +185,11 @@ In-memory boxes for development and tests. `image` is optional. No agent runs.
 
 ### The shared token
 
-Without `copilot.githubApp`, boxes use `COPILOT_GITHUB_TOKEN` for Copilot, `git` (https github.com) and `gh`, handed over through an askpass script, a git credential helper and a `gh` shim, as with an App. It is the operator's token with all its scopes, shared by every such workspace, so agents can do anything it can. Prefer a fine-grained token limited to the repositories and permissions agents need, or configure a GitHub App. A namespace's App token takes precedence over it.
+Without `github.app`, boxes use `COPILOT_GITHUB_TOKEN` for Copilot, `git` (https github.com) and `gh`, handed over through an askpass script, a git credential helper and a `gh` shim, as with an App. It is the operator's token with all its scopes, shared by every such workspace, so agents can do anything it can. Prefer a fine-grained token limited to the repositories and permissions agents need, or configure a GitHub App. A namespace's App token takes precedence over it.
 
 ### GitHub App tokens
 
-With `copilot.githubApp`, boxes get a GitHub App installation token per message for Copilot, `git` and `gh`, instead of the shared `COPILOT_GITHUB_TOKEN` (which their agent host strips):
+With `github.app`, boxes get a GitHub App installation token per message for Copilot, `git` and `gh`, instead of the shared `COPILOT_GITHUB_TOKEN` (which their agent host strips):
 
 ```json
 {
@@ -199,8 +199,8 @@ With `copilot.githubApp`, boxes get a GitHub App installation token per message 
         "type": "docker",
         "image": "ghcr.io/altinokdarici/workspaces-box:0.1"
       },
-      "copilot": {
-        "githubApp": {
+      "github": {
+        "app": {
           "appId": 123456,
           "privateKey": {
             "env": "GITHUB_APP_PRIVATE_KEY"
@@ -221,7 +221,7 @@ With `copilot.githubApp`, boxes get a GitHub App installation token per message 
 
 - `privateKey`: `{"env": "VAR"}` (literal `\n` become newlines) or `{"file": "path"}` to a PEM. Read once at startup; a missing key stops the server.
 - `installation`: `{"owner": "..."}` (organization, then user) or `{"id": 123}`.
-- `permissions`: the token's permissions. `organization_copilot_requests: read` is always added, so the app needs that permission.
+- `permissions`: the token's permissions. `organization_copilot_requests: read` is added when the namespace's agent is `copilot` (the default), so the app then needs that permission. Claude namespaces get the token for `git` and `gh` only.
 
 Tokens are minted per running message, refreshed during long turns, wiped from the box when the turn ends and revoked when the message finishes. Never put secrets in the config file itself; reference them with `env` or `file`.
 
