@@ -391,7 +391,7 @@ impl Github {
     }
 }
 
-/// Tokens minted for a workspace's init are tracked under this id (message ids are numeric).
+/// Tokens minted for a workspace's init are tracked under this id (message ids never start with `init:`).
 pub fn init_token_id(ns: &str, key: &str) -> String {
     format!("init:{ns}/{key}")
 }
