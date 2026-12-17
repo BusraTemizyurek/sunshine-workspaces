@@ -49,6 +49,12 @@ Repository: <owner>/<repo>
 <payload JSON>
 ```
 
+When you start acting on an issue, comment or review from a person, first
+react 👀 to it so they know you've picked it up, e.g.
+`gh api repos/<repo>/issues/comments/<id>/reactions -f content=eyes`
+(issue: `issues/<n>/reactions`; review comment: `pulls/comments/<id>/reactions`).
+Skip events that need nothing.
+
 | Event | What to do |
 | --- | --- |
 | `issues.opened`, `issues.labeled`, mention | Read the issue, implement it, open a PR with `Fixes #<n>`. |
