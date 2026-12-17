@@ -200,6 +200,36 @@ async fn gets_a_workspace_or_404() {
 }
 
 #[tokio::test]
+async fn accepts_github_keys_and_deduplicates_message_deliveries() {
+    let app = make();
+    let workspace = "/api/v1/namespaces/team-a/workspaces/gh%3Aacme%2Fapp%3Aissue%3A42";
+    let created = post(&app, workspace, Some(json!({}))).await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    assert_eq!(created.json()["key"], "gh:acme/app:issue:42");
+    let messages = format!("{workspace}/messages");
+    let body = json!({"text": "webhook", "idempotencyKey": "delivery"});
+    let first = post(&app, &messages, Some(body.clone())).await;
+    let retry = post(&app, &messages, Some(body)).await;
+    assert_eq!(first.status, 201);
+    assert_eq!(retry.status, 201);
+    assert_eq!(first.json(), retry.json());
+    assert_eq!(
+        get(&app, &messages).await.json()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let invalid = post(
+        &app,
+        &messages,
+        Some(json!({"text": "event", "idempotencyKey": ""})),
+    )
+    .await;
+    assert_eq!(invalid.status, 400);
+}
+
+#[tokio::test]
 async fn lists_summaries_with_filters() {
     let app = make();
     post(

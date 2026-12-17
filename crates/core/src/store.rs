@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use ws_store::{Backend, Op, StoreError, TranscriptStore};
 
 use crate::aggregates::{
@@ -68,6 +69,12 @@ fn workspaces_of(ns: &str) -> String {
 }
 fn messages_of(ns: &str, key: &str) -> String {
     format!("messages/{ns}/{key}")
+}
+fn idempotency_row(key: &str) -> String {
+    format!(
+        "~idempotency/{}",
+        hex::encode(Sha256::digest(key.as_bytes()))
+    )
 }
 fn legacy_session_of(ns: &str, key: &str) -> String {
     format!("session/{ns}/{key}")
@@ -228,6 +235,7 @@ impl Store {
         key: &str,
         m: &Message,
         etag: Option<String>,
+        idempotency_key: Option<&str>,
     ) -> R<bool> {
         let partition = messages_of(ns, key);
         let mut was_finished = false;
@@ -239,6 +247,14 @@ impl Store {
             }
         }
         let mut ops = vec![Op::put(&partition, &m.id, to_json(m), etag)];
+        if let Some(key) = idempotency_key {
+            ops.push(Op::put(
+                &partition,
+                &idempotency_row(key),
+                json!(m.id),
+                None,
+            ));
+        }
         let finishing = !was_finished && is_finished(m);
         if finishing {
             ops.push(Op::put(
@@ -472,11 +488,40 @@ impl Store {
     // ---- messages ----
 
     pub async fn create_message(&self, ns: &str, key: &str, m: &Message) -> R<bool> {
-        self.write_message(ns, key, m, None).await
+        self.write_message(ns, key, m, None, None).await
+    }
+
+    pub async fn create_idempotent_message(
+        &self,
+        ns: &str,
+        key: &str,
+        m: &Message,
+        idempotency_key: Option<&str>,
+    ) -> R<bool> {
+        self.write_message(ns, key, m, None, idempotency_key).await
+    }
+
+    pub async fn get_idempotent_message(
+        &self,
+        ns: &str,
+        key: &str,
+        idempotency_key: &str,
+    ) -> R<Option<Message>> {
+        let Some(row) = self
+            .read::<String>(&messages_of(ns, key), &idempotency_row(idempotency_key))
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .get_message(ns, key, &row.value)
+            .await?
+            .map(|m| m.value))
     }
 
     pub async fn update_message(&self, ns: &str, key: &str, m: &Message, etag: &str) -> R<bool> {
-        self.write_message(ns, key, m, Some(etag.to_string())).await
+        self.write_message(ns, key, m, Some(etag.to_string()), None)
+            .await
     }
 
     pub async fn get_message(

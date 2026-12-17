@@ -222,12 +222,32 @@ impl Messages {
         });
     }
 
-    pub async fn send(&self, _ctx: &Ctx, ns: &str, key: &str, text: &str) -> CoreResult<Message> {
+    pub async fn send(&self, ctx: &Ctx, ns: &str, key: &str, text: &str) -> CoreResult<Message> {
+        self.send_idempotent(ctx, ns, key, text, None).await
+    }
+
+    pub async fn send_idempotent(
+        &self,
+        _ctx: &Ctx,
+        ns: &str,
+        key: &str,
+        text: &str,
+        idempotency_key: Option<&str>,
+    ) -> CoreResult<Message> {
         let Some(w) = self.store().get_workspace(ns, key).await? else {
             return err(ErrorKind::NotFound, format!("Workspace '{key}' not found"));
         };
         if w.value.state.is_ended() {
             return err(ErrorKind::Conflict, terminated_conflict(key));
+        }
+        if let Some(idempotency_key) = idempotency_key {
+            if let Some(m) = self
+                .store()
+                .get_idempotent_message(ns, key, idempotency_key)
+                .await?
+            {
+                return Ok(m.wire());
+            }
         }
         let at = (self.0.now)();
         let mut m = Message {
@@ -251,7 +271,20 @@ impl Messages {
             m.finished_at = Some(m.created_at.clone());
             m.timings = Some(timings_of(&m));
         }
-        if !self.store().create_message(ns, key, &m).await? {
+        if !self
+            .store()
+            .create_idempotent_message(ns, key, &m, idempotency_key)
+            .await?
+        {
+            if let Some(idempotency_key) = idempotency_key {
+                if let Some(existing) = self
+                    .store()
+                    .get_idempotent_message(ns, key, idempotency_key)
+                    .await?
+                {
+                    return Ok(existing.wire());
+                }
+            }
             return err(ErrorKind::Conflict, "Message id collision; retry");
         }
         // Changes the workspace etag, so a concurrent idle-hibernate check or

@@ -335,7 +335,7 @@ async fn send_message(
     Path((ns, key)): NsKey,
     body: Bytes,
 ) -> Response {
-    let text = match zod::send_message(&body_json(&body)) {
+    let (text, idempotency_key) = match zod::send_message(&body_json(&body)) {
         Ok(t) => t,
         Err(i) => return issues(i),
     };
@@ -343,7 +343,9 @@ async fn send_message(
         201,
         s.traced(
             "core.messages.send",
-            s.core.messages.send(&c.0, &ns, &key, &text),
+            s.core
+                .messages
+                .send_idempotent(&c.0, &ns, &key, &text, idempotency_key.as_deref()),
         )
         .await,
     )

@@ -154,6 +154,7 @@ struct Extra {
     agent_token: Option<fn() -> Response>,
     /// The box's own Claude token.
     claude_token: Option<&'static str>,
+    workspace: Option<&'static str>,
 }
 
 async fn setup(name: &str, script: Vec<Reply>, agent_cmd: Option<&str>, extra: Extra) -> Setup {
@@ -162,7 +163,7 @@ async fn setup(name: &str, script: Vec<Reply>, agent_cmd: Option<&str>, extra: E
     let mut opts = HostOptions::new(
         url,
         "tok".into(),
-        "ns/k1".into(),
+        extra.workspace.unwrap_or("ns/k1").into(),
         home.clone(),
         home.clone(),
     );
@@ -227,6 +228,26 @@ async fn claims_a_message_runs_the_agent_and_posts_its_stdout() {
         "/internal/v1/namespaces/ns/workspaces/k1/messages/m1/result"
     );
     assert_eq!(s.svc.body(1), json!({"answer": "answer: hello\n"}));
+}
+
+#[tokio::test]
+async fn preserves_repo_keys_and_exposes_the_workspace_branch() {
+    let s = setup(
+        "workspace-branch",
+        vec![message("m1", "hello"), ok(json!({}))],
+        Some(r#"printf '%s' "$WORKSPACE_BRANCH""#),
+        Extra {
+            workspace: Some("ns/gh:acme/app:issue:42"),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(s.host.step().await);
+    assert_eq!(
+        s.svc.calls()[0].url,
+        "/internal/v1/namespaces/ns/workspaces/gh%3Aacme%2Fapp%3Aissue%3A42/messages/next?wait=1"
+    );
+    assert_eq!(s.svc.result(), json!({"answer": "ws/gh/acme/app/issue/42"}));
 }
 
 #[tokio::test]

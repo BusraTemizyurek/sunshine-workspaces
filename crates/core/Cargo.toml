@@ -10,7 +10,7 @@ base64.workspace = true
 chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
-hmac = "0.12"
+hmac.workspace = true
 jsonwebtoken.workspace = true
 indexmap = { version = "2", features = ["serde"] }
 rand.workspace = true

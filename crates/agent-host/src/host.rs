@@ -490,9 +490,10 @@ pub struct AgentHost(Arc<Inner>);
 
 impl AgentHost {
     pub fn new(opts: HostOptions) -> Self {
-        let mut parts = opts.workspace.splitn(3, '/');
-        let namespace = parts.next().unwrap_or("");
-        let key = parts.next().unwrap_or("");
+        let (namespace, key) = opts
+            .workspace
+            .split_once('/')
+            .unwrap_or((&opts.workspace, ""));
         let url = opts.url.strip_suffix('/').unwrap_or(&opts.url);
         let base = format!(
             "{url}/internal/v1/namespaces/{}/workspaces/{}",
@@ -735,6 +736,11 @@ impl AgentHost {
     /// Runs one turn. `token` is the agent's credential for this turn (Claude only).
     async fn run_agent(&self, text: &str, mut env: EnvChanges, token: Option<&str>) -> Outcome {
         let o = &self.0.opts;
+        let key = o.workspace.split_once('/').map_or("", |(_, key)| key);
+        env.push((
+            "WORKSPACE_BRANCH".into(),
+            Some(format!("ws/{}", key.replace(':', "/"))),
+        ));
         let user = match &self.0.run_as {
             Ok(u) => u.as_ref(),
             Err(e) => {

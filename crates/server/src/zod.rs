@@ -372,7 +372,7 @@ fn re(cell: &'static std::sync::OnceLock<regex::Regex>, pattern: &str) -> &'stat
 /// `WorkspaceKey`.
 pub fn is_workspace_key(key: &str) -> bool {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    re(&RE, r"^[A-Za-z0-9._:-]{1,256}$").is_match(key)
+    re(&RE, r"^[A-Za-z0-9._:/-]{1,256}$").is_match(key)
 }
 
 /// `Duration`: an ISO 8601 duration with days and/or time parts.
@@ -441,8 +441,8 @@ pub fn workspace_body(body: &Value) -> Result<ws_core::types::CreateWorkspace, I
     })
 }
 
-/// `SendMessage`: returns the text.
-pub fn send_message(body: &Value) -> Result<String, Issues> {
+/// `SendMessage`: returns the text and optional idempotency key.
+pub fn send_message(body: &Value) -> Result<(String, Option<String>), Issues> {
     let mut issues = Issues::default();
     let Some(map) = object(&mut issues, body, &root()) else {
         return Err(issues);
@@ -453,7 +453,18 @@ pub fn send_message(body: &Value) -> Result<String, Issues> {
         regex: None,
     }
     .value(&mut issues, map.get("text"), &field("text"));
-    text.ok_or(issues)
+    let idempotency_key = map.get("idempotencyKey").and_then(|v| {
+        Str {
+            min: Some(1),
+            max: Some(256),
+            regex: None,
+        }
+        .value(&mut issues, Some(v), &field("idempotencyKey"))
+    });
+    match text {
+        Some(text) if issues.is_empty() => Ok((text, idempotency_key)),
+        _ => Err(issues),
+    }
 }
 
 /// `HibernateHold`: returns the reason.

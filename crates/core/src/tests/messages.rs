@@ -22,6 +22,72 @@ fn answer(a: &str) -> MessageResult {
 }
 
 #[tokio::test]
+async fn deduplicates_concurrent_deliveries_and_keeps_keys_scoped_to_workspace() {
+    let (core, _) = setup().await;
+    let c = ctx();
+    let (a, b) = tokio::join!(
+        core.messages
+            .send_idempotent(&c, "n", "w", "first", Some("delivery")),
+        core.messages
+            .send_idempotent(&c, "n", "w", "retry", Some("delivery")),
+    );
+    let first = a.unwrap();
+    assert_eq!(first, b.unwrap());
+    let claimed = core.messages.next(&c, "n", "w", 0).await.unwrap().unwrap();
+    core.messages
+        .complete(&c, "n", "w", &claimed.id, &answer("done"))
+        .await
+        .unwrap();
+    let restarted = create_core(CoreDeps {
+        namespaces: vec![ns("n")],
+        store: core.store.clone(),
+        ..Default::default()
+    });
+    let replayed = restarted
+        .messages
+        .send_idempotent(&c, "n", "w", "changed", Some("delivery"))
+        .await
+        .unwrap();
+    assert_eq!(replayed.id, first.id);
+    assert_eq!(replayed.status, MessageStatus::Done);
+    assert_eq!(
+        core.messages.list(&c, "n", "w").await.unwrap().items.len(),
+        1
+    );
+    core.workspaces
+        .create(&c, "n", "other", Default::default())
+        .await
+        .unwrap();
+    let other = core
+        .messages
+        .send_idempotent(&c, "n", "other", "new", Some("delivery"))
+        .await
+        .unwrap();
+    assert_ne!(other.id, first.id);
+    core.messages
+        .send(&c, "n", "w", "without key")
+        .await
+        .unwrap();
+    core.messages
+        .send(&c, "n", "w", "without key")
+        .await
+        .unwrap();
+    assert_eq!(
+        core.messages.list(&c, "n", "w").await.unwrap().items.len(),
+        3
+    );
+    core.workspaces.terminate(&c, "n", "w").await.unwrap();
+    assert_eq!(
+        core.messages
+            .send_idempotent(&c, "n", "w", "retry", Some("delivery"))
+            .await
+            .unwrap_err()
+            .kind,
+        ErrorKind::Conflict,
+    );
+}
+
+#[tokio::test]
 async fn one_turn_marker_per_claim_before_events() {
     let (core, _) = setup().await;
     let id = core.messages.send(&ctx(), "n", "w", "hi").await.unwrap().id;

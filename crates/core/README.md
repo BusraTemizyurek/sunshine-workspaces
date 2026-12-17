@@ -10,6 +10,11 @@ Workspaces persist through `Store::new(backend)` over a `ws-store` `Backend` (de
 
 Messages live in partition `messages/<namespace>/<key>` with ids that sort by creation. `messages.next` claims the oldest queued message by etag CAS (at most one running per workspace), and `messages.complete` records the answer or error. At create, each box gets a random token (only its sha256 is stored) and `boxEnv` plus `WORKSPACES_TOKEN`/`WORKSPACES_WORKSPACE` as env. `messages.authorize` checks the token. `workspaces.terminate` (`DELETE`) moves a workspace to `terminating`, marks its queued and running messages `cancelled`, destroys the box and its snapshots and leaves it `terminated`, keeping record, messages and logs; terminated workspaces take no messages (`Conflict`), can't be updated or resumed, and keep their key.
 
+`messages.send_idempotent` accepts an optional caller-provided idempotency key.
+Its hashed marker and the message are created atomically in that message
+partition; retries return the original message with its current status.
+Markers survive process restarts and are removed with messages at retention.
+
 The session log holds the box's redacted `events.jsonl` lines (`redact.rs`) in the `ws-store` `TranscriptStore` passed to `Store::new(backend, transcripts)` (`Store::memory()` for both in memory); appends are contiguous runs. `workspaces.migrateSessions` (run by the server at startup) moves logs older versions kept in the backend (partition `session/<namespace>/<key>`) there once. Claiming a message appends a `workspaces.turn` marker; the same type from the box is dropped. `messages.session` reads pages by line offset.
 
 `core.lifecycle` hibernates and resumes workspaces (`ready → hibernating → hibernated → resuming → ready`), one etag CAS per step, persisting the new box ref. `hibernate` is a `Conflict` while a message is queued or running, or when the box runtime's `capabilities.snapshot` is `"none"` (the reaper also skips idle hibernate for those); posting a message to a hibernated workspace wakes it in the background; `settle()` waits for transitions in flight (tests). `core.reaper.sweep` also hibernates ready workspaces idle past the namespace's `idleTimeout` (default `PT15M`, `null` = never), resumes hibernated ones with queued messages and retries transitions stuck for `stuckAfterMs` (default 5 min).

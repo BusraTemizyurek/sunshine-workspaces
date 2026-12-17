@@ -1,0 +1,29 @@
+{
+  "app": {
+    "id": 123456,
+    "slug": "acme-agent",
+    "privateKey": {
+      "env": "GH_APP_PRIVATE_KEY"
+    },
+    "webhookSecret": {
+      "env": "GH_WEBHOOK_SECRET"
+    }
+  },
+  "start": {
+    "label": "agent",
+    "mention": true
+  },
+  "repos": [
+    {
+      "repo": "acme/app",
+      "namespace": "acme-app"
+    },
+    {
+      "repo": "acme/api",
+      "namespace": "acme-api",
+      "start": {
+        "label": "ai"
+      }
+    }
+  ]
+}

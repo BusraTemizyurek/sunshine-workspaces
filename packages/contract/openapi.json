@@ -349,7 +349,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,256}$"
+              "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
             }
           }
         ],
@@ -445,7 +445,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,256}$"
+              "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
             }
           }
         ],
@@ -501,7 +501,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,256}$"
+              "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
             }
           }
         ],
@@ -587,7 +587,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,256}$"
+              "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
             }
           }
         ],
@@ -665,7 +665,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,256}$"
+              "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
             }
           }
         ],
@@ -723,7 +723,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,256}$"
+              "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
             }
           }
         ],
@@ -801,7 +801,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,256}$"
+              "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
             }
           }
         ],
@@ -879,7 +879,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,256}$"
+              "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
             }
           }
         ],
@@ -975,7 +975,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,256}$"
+              "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
             }
           }
         ],
@@ -1033,7 +1033,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,256}$"
+              "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
             }
           },
           {
@@ -3354,6 +3354,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100000
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           }
         },
         "required": [

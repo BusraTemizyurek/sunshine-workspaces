@@ -15,6 +15,13 @@ Releases are automatic: every push to `main` is released as the next patch versi
 
 Versioning: releases are 0.x. Until 1.0, a minor version (`0.1` → `0.2`) may contain breaking changes (API, config, store); patch versions don't. Pin `X.Y` or `X.Y.Z` rather than `latest`.
 
+### GitHub integration
+
+The standalone [GitHub webhook adapter](crates/github/README.md) routes issue
+prompts, workspace PRs, reviews and failing workflows through the public
+Workspaces API. It verifies GitHub App webhook signatures and deduplicates
+deliveries durably; it runs separately from the service.
+
 ### Run the server with Docker boxes
 
 Create `config/workspaces.config.json` with a namespace using the published box image:

@@ -106,7 +106,17 @@ fn reports_send_message_issues() {
         issues_of(send_message(&json!({"text": "x".repeat(100_001)}))),
         json!([{"origin":"string","code":"too_big","maximum":100000,"inclusive":true,"path":["text"],"message":"Too big: expected string to have <=100000 characters"}])
     );
-    assert_eq!(send_message(&json!({"text": "a", "x": 1})).unwrap(), "a");
+    assert_eq!(
+        send_message(&json!({"text": "a", "x": 1})).unwrap(),
+        ("a".into(), None)
+    );
+    assert_eq!(
+        send_message(&json!({"text": "a", "idempotencyKey": "delivery"})).unwrap(),
+        ("a".into(), Some("delivery".into()))
+    );
+    for key in [json!(""), json!("x".repeat(257)), Value::Null, json!(1)] {
+        assert!(send_message(&json!({"text": "a", "idempotencyKey": key})).is_err());
+    }
 }
 
 #[test]

@@ -38,7 +38,7 @@ export const NamespaceList = z.object({
 });
 export type NamespaceList = z.infer<typeof NamespaceList>;
 
-export const WorkspaceKey = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/);
+export const WorkspaceKey = z.string().regex(/^[A-Za-z0-9._:/-]{1,256}$/);
 
 /** ISO 8601 duration with days and/or time parts, e.g. "P14D", "PT12H", "P1DT30M". */
 export const Duration = z
@@ -262,6 +262,7 @@ export type Message = z.infer<typeof Message>;
 
 export const SendMessage = z.object({
   text: z.string().min(1).max(100_000),
+  idempotencyKey: z.string().min(1).max(256).optional(),
 });
 export type SendMessage = z.infer<typeof SendMessage>;
 

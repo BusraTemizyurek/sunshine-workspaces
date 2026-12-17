@@ -15,6 +15,8 @@ High-level shape of the public Workspaces API. See
 - **Caller-chosen keys.** A workspace is addressed by an opaque key the caller
   already knows. `POST` creates (`409` if the key exists), `PUT` updates
   mutable fields; callers that want get-or-create treat `409` as success.
+  Keys allow letters, digits, `.`, `_`, `:`, `/` and `-` (1-256 characters);
+  URL-encode the entire key as one path segment, including `/`.
 - **Async by default.** Posting a message returns immediately; nobody waits on
   an HTTP call for a turn to finish.
 - **Durable and ordered.** Messages are appended to the workspace inbox and
@@ -229,11 +231,16 @@ resume in the background; the `201` doesn't wait for it.
 
 ```ts
 // Request
-{ text: string }
+{ text: string; idempotencyKey?: string } // key: 1-256 characters
 
 // Response: 201
 { id: string; text: string; status: "queued"; createdAt: string }
 ```
+
+An `idempotencyKey` is scoped to the workspace and retained with its messages.
+Reusing it returns the original message (including its current status), even
+if the retry's text differs. Concurrent retries enqueue only one message.
+Terminating or terminated workspaces still return `409`.
 
 #### `GET /workspaces/{key}/messages`
 
@@ -292,8 +299,7 @@ session records, plus `workspaces.turn` markers), from line `offset`. Returns up
 ```
 
 Terminating a workspace keeps its messages and session log; they are removed
-with the record when retention ends. Planned: `payload`,
-`idempotencyKey` and paging.
+with the record when retention ends. Planned: `payload` and paging.
 
 ### Metrics
 

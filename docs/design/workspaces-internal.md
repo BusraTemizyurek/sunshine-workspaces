@@ -141,6 +141,12 @@ Boxes call `/internal/v1/namespaces/{ns}/workspaces/{key}/…` with
   `DELETE hibernate-hold` lifts it. While held, the hibernate API is a `409`
   with the reason and the reaper skips the workspace.
 
+Message idempotency is durable: a supplied `idempotencyKey` is SHA-256 hashed
+into an internal `~idempotency/<hash>` row in `messages/<ns>/<key>`, holding
+the original message id. The marker and message are created in the same
+conditional batch, so concurrent webhook deliveries cannot enqueue twice.
+Markers are hidden from message lists and removed with the workspace's
+messages at retention expiry.
 
 ## Box layout
 
@@ -154,6 +160,11 @@ agent can't commit Workspaces' files.
 | `/home/agent/.copilot` (`COPILOT_HOME`) | `agent` | Copilot session state, the session-started marker and per-message credentials. |
 | `/home/agent/.claude` (`CLAUDE_CONFIG_DIR`) | `agent` | Claude Code config and session logs. |
 | `/var/lib/workspaces` (`WORKSPACES_STATE_DIR`) | root | Agent host state: `current.json`, `events-offset`, `init.json`. |
+
+Every agent turn receives `WORKSPACE_BRANCH=ws/<key with ':' replaced by '/'>`,
+derived from the full key in `WORKSPACES_WORKSPACE` (without the namespace).
+Integrations instruct the agent to push that branch or a suffixed one so PR
+events route back to the same workspace.
 
 No box type has a dedicated persisted mount: Docker hibernate keeps the whole
 container filesystem and ACA snapshots the whole disk (and memory), so these
