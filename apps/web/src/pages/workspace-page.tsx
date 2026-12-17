@@ -16,6 +16,7 @@ import { useLocation } from "../hooks/use-location.js";
 import { useMetrics } from "../hooks/use-metrics.js";
 import { formatAic, formatDuration, formatUsd, isTransient, shortRelative } from "../lib/format.js";
 import { href, setParams } from "../lib/router.js";
+import { canHibernate } from "../lib/workspace-lifecycle.js";
 
 type Tab = "conversation" | "metrics";
 const TABS: Tab[] = [
@@ -59,6 +60,7 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState<MessageStatus>();
+  const [busy, setBusy] = useState<boolean>();
   const tab: Tab = useLocation().searchParams.get("tab") === "metrics" ? "metrics" : "conversation";
   const metrics = useMetrics(ns, wsKey, status === "queued" || status === "running");
   const selectTab = (next: Tab) => {
@@ -100,7 +102,15 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
   const current = load.kind === "ok" ? load.w : undefined;
   // Follow lifecycle transitions (and wake-ups) while the page is open.
   useEffect(() => {
-    if (!current || !(isTransient(current.state) || current.state === "hibernated")) {
+    if (
+      !current ||
+      !(
+        isTransient(current.state) ||
+        current.state === "hibernated" ||
+        current.init?.status === "pending" ||
+        current.init?.status === "running"
+      )
+    ) {
       return;
     }
     let live = true;
@@ -237,7 +247,7 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
               Edit
             </button>
           )}
-          {w.state === "ready" ? (
+          {canHibernate(w, busy) ? (
             <button type="button" className="btn" onClick={() => lifecycle("hibernate")}>
               Hibernate
             </button>
@@ -367,6 +377,7 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
           waking={w.state === "resuming" || w.state === "hibernated"}
           ended={ended}
           onStatus={setStatus}
+          onBusy={setBusy}
         />
       </div>
       {tab === "metrics" ? (

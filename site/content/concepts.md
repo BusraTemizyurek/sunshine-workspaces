@@ -45,6 +45,8 @@ A workspace is created with `POST /namespaces/{ns}/workspaces/{key}`. The key is
 
 `PUT` changes `ttl` and `labels` only. The box settings are copied onto the workspace at create, so later config changes apply to new workspaces; delete and recreate to pick them up.
 
+Workspace state describes the box lifecycle, not turn activity: a workspace stays `ready` while a message runs. The `running` workspace value is retained for compatibility but is not currently emitted. Check message status for queued or running work; the web UI hides Hibernate while it observes either, a send in progress, or pending/running init.
+
 ## Messages
 
 Each workspace has an ordered inbox. `POST …/messages` with `{"text": "…"}` returns `201` immediately with status `queued`; nobody waits on an HTTP call for a turn.

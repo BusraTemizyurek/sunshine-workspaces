@@ -89,6 +89,11 @@ on the workspace), but listing and creating in it return `404`.
 
 Paths below are under `/api/v1/namespaces/{ns}`.
 
+Workspace state describes the box lifecycle: `ready` means the box is available,
+including during agent turns. Turn activity is represented by message status,
+not workspace state. The `running` workspace value is retained for wire
+compatibility but is not currently emitted by core.
+
 #### `POST /workspaces/{key}`
 
 Create a workspace. Fails with `404` if the namespace isn't declared and `409`
@@ -195,6 +200,9 @@ failed: <error>`. Its output is in the session log. See "Init command" in
 Hibernate snapshots the box and stops it (`ready → hibernating → hibernated`);
 resume starts the box again from that state (`hibernated → resuming → ready`).
 Hibernate is a 409 for boxes that can't snapshot.
+It is also refused while a message is queued or running, or init is pending or
+running. The web UI hides Hibernate while it observes that activity (and until
+the inbox has loaded); the server still checks for activity racing a click.
 Both return at once with the workspace in its transitional state; poll
 `GET /workspaces/{key}` for the end state. Repeating either call while it is
 under way, or once done, returns `202` with the current workspace.

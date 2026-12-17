@@ -3,14 +3,12 @@ import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { api, errorText } from "../api-client.js";
 import { createNormalizer } from "../lib/transcript/normalize.js";
 import { buildView, type View, viewSignature } from "../lib/transcript/view-model.js";
+import { hasPendingMessages } from "../lib/workspace-lifecycle.js";
 import { type Expanded, Thread, ThreadSkeleton, Working } from "./transcript.js";
 
 const FAST_MS = 2000;
 const SLOW_MS = 20_000;
 const STICK_PX = 160;
-
-const busy = (messages: readonly Message[]) =>
-  messages.some((m) => m.status === "queued" || m.status === "running");
 
 /**
  * The workspace conversation: a read-only transcript rebuilt from the
@@ -22,6 +20,7 @@ export const Conversation = ({
   waking = false,
   ended = false,
   onStatus,
+  onBusy,
 }: {
   ns: string;
   wsKey: string;
@@ -30,10 +29,12 @@ export const Conversation = ({
   /** Terminated: history only, no new messages. */
   ended?: boolean;
   onStatus?: (status: MessageStatus | undefined) => void;
+  onBusy?: (busy: boolean | undefined) => void;
 }) => {
   const [view, setView] = useState<View>();
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState<boolean>();
   const [error, setError] = useState("");
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const state = useRef({
@@ -50,6 +51,8 @@ export const Conversation = ({
   const refresh = useCallback(async () => {
     const s = state.current;
     const list = await api.listMessages(ns, wsKey);
+    s.messages = list.items;
+    setPending(hasPendingMessages(list.items));
     for (;;) {
       const page = await api.getSession(ns, wsKey, s.offset);
       s.normalizer.push(page.lines);
@@ -58,7 +61,6 @@ export const Conversation = ({
         break;
       }
     }
-    s.messages = list.items;
     const next = buildView(s.normalizer.turns(), list.items);
     const signature = viewSignature(next, list.items);
     if (signature !== s.signature) {
@@ -94,7 +96,7 @@ export const Conversation = ({
         }
       }
       if (!stopped) {
-        timer = setTimeout(tick, busy(state.current.messages) ? FAST_MS : SLOW_MS);
+        timer = setTimeout(tick, hasPendingMessages(state.current.messages) ? FAST_MS : SLOW_MS);
       }
     };
     kick.current = () => {
@@ -139,6 +141,14 @@ export const Conversation = ({
 
   const status = view?.status;
   useEffect(() => {
+    onBusy?.(sending ? true : pending);
+  }, [
+    onBusy,
+    pending,
+    sending,
+  ]);
+
+  useEffect(() => {
     onStatus?.(status);
   }, [
     onStatus,
@@ -175,6 +185,7 @@ export const Conversation = ({
     setError("");
     try {
       await api.sendMessage(ns, wsKey, text);
+      setPending(true);
       setText("");
       wasNearBottom.current = true;
       kick.current();
