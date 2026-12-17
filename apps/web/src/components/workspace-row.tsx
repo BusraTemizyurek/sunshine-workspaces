@@ -9,15 +9,13 @@ import { StatusDot } from "./status-dot.js";
 const Sep = () => <span className="sep">·</span>;
 
 export const WorkspaceRow = ({ ns, w }: { ns: string; w: WorkspaceSummary }) => {
+  const ended = w.state === "terminating" || w.state === "terminated";
   const subtitle = [
     Object.keys(w.labels).length ? formatLabels(w.labels).replaceAll(", ", " · ") : null,
-    `expires ${shortRelative(w.expiresAt)}`,
+    ended ? null : `expires ${shortRelative(w.expiresAt)}`,
   ].filter((s): s is string => Boolean(s));
   return (
-    <Link
-      to={href(`/w/${encodeURIComponent(w.key)}`, ns)}
-      className={w.state === "terminating" || w.state === "terminated" ? "row closed" : "row"}
-    >
+    <Link to={href(`/w/${encodeURIComponent(w.key)}`, ns)} className={ended ? "row closed" : "row"}>
       <StatusDot state={w.state} />
       <span className="row-main">
         <span className="row-title">{w.key}</span>

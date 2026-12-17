@@ -306,8 +306,12 @@ export const WorkspacePage = ({ ns, wsKey }: { ns: string; wsKey: string }) => {
               value={shortRelative(w.lastActiveAt)}
               sub={when(w.lastActiveAt)}
             />
-            <Stat label="Expires" value={shortRelative(w.expiresAt)} sub={when(w.expiresAt)} />
-            <Stat label="TTL" value={w.ttl} sub="idle time before expiry" />
+            {ended ? null : (
+              <>
+                <Stat label="Expires" value={shortRelative(w.expiresAt)} sub={when(w.expiresAt)} />
+                <Stat label="TTL" value={w.ttl} sub="idle time before expiry" />
+              </>
+            )}
             <Stat label="Pending" value={w.pendingMessages} sub="messages" />
           </div>
           <div className="info-grid">
