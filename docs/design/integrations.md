@@ -94,9 +94,11 @@ Secrets are env references.
     "privateKey": { "env": "GH_APP_PRIVATE_KEY" },
     "webhookSecret": { "env": "GH_WEBHOOK_SECRET" } },
   "start": { "label": "agent", "mention": true },
+  "instructions": "Use the playbook skill.",
   "repos": [
     { "repo": "acme/app", "namespace": "acme-app" },
-    { "repo": "acme/api", "namespace": "acme-api", "start": { "label": "ai" } }
+    { "repo": "acme/api", "namespace": "acme-api", "start": { "label": "ai" },
+      "instructions": "Use the api-work skill." }
   ]
 }
 ```
@@ -113,4 +115,6 @@ Secrets are env references.
 }
 ```
 
-A repo or project entry can override `start`.
+A repo or project entry can override `start` and `instructions`. `instructions`
+(default `"Use the playbook skill."`) is sent as the workspace's
+`instructions` when the integration creates it.

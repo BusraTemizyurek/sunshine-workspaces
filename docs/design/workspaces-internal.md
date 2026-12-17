@@ -94,7 +94,9 @@ Boxes call `/internal/v1/namespaces/{ns}/workspaces/{key}/…` with
 - `GET messages/next?wait=<0..30 s>` claims the oldest queued message (an etag
   CAS sets it to `running`) and returns it, or `204` on timeout. If a message
   is already running it is returned again, so there is at most one running
-  message per workspace.
+  message per workspace. The message carries the workspace's `instructions`
+  (if any); the host prepends them, with a blank line, when the turn starts a
+  new agent session (no session marker yet), so a lost session gets them again.
 - `POST events` with `{offset, lines[]}` appends new complete lines of
   the agent's session log (Copilot's `events.jsonl`, or Claude Code's session
   records; `offset` is the box's byte offset, informational).

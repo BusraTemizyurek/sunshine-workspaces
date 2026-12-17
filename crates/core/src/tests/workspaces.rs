@@ -26,6 +26,7 @@ fn ttl(t: &str) -> CreateWorkspace {
     CreateWorkspace {
         ttl: Some(t.into()),
         labels: None,
+        instructions: None,
     }
 }
 
@@ -33,6 +34,7 @@ fn with_labels(l: &[(&str, &str)]) -> CreateWorkspace {
     CreateWorkspace {
         ttl: None,
         labels: Some(labels(l)),
+        instructions: None,
     }
 }
 
@@ -265,6 +267,7 @@ async fn update_replaces_labels_and_ttl() {
             UpdateWorkspace {
                 ttl: Some("P1D".into()),
                 labels: Some(labels(&[("b", "2")])),
+                instructions: None,
             },
         )
         .await

@@ -378,6 +378,7 @@ impl Workspaces {
             state_since: None,
             error: None,
             init_command: def.init.clone(),
+            instructions: input.instructions,
             init: def.init.as_ref().map(|_| WorkspaceInit {
                 status: InitStatus::Pending,
                 started_at: None,

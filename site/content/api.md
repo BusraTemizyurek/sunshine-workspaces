@@ -43,7 +43,7 @@ Set a base URL once:
 API=http://localhost:8080/api/v1/namespaces/default
 ```
 
-Create a workspace with a 3-day TTL and a label:
+Create a workspace with a 3-day TTL and a label (optional `instructions`, fixed at creation, are prepended to the first message of each new agent session):
 
 ```sh
 curl -s -X POST "$API/workspaces/pr-42" \

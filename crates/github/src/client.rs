@@ -96,14 +96,14 @@ impl Workspaces {
         &self,
         namespace: &str,
         key: &str,
-        start: bool,
+        start: Option<&str>,
         delivery: &str,
         text: &str,
     ) -> Result<()> {
-        if start {
+        if let Some(instructions) = start {
             let response = send(
                 self.request(Method::POST, namespace, key, false)
-                    .json(&json!({})),
+                    .json(&json!({"instructions": instructions})),
                 "create workspace",
             )
             .await?;
@@ -122,7 +122,7 @@ impl Workspaces {
         .await?;
         match response.status() {
             StatusCode::OK | StatusCode::CREATED | StatusCode::CONFLICT => Ok(()),
-            StatusCode::NOT_FOUND if !start => Ok(()),
+            StatusCode::NOT_FOUND if start.is_none() => Ok(()),
             status => Err(unexpected("post message", status)),
         }
     }

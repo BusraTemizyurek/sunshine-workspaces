@@ -104,6 +104,9 @@ pub struct Workspace {
     pub error: Option<WorkspaceError>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub init: Option<WorkspaceInit>,
+    /// Sent to the agent ahead of the first message of each new agent session.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub instructions: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +160,9 @@ pub struct StoredWorkspace {
     pub init_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub init: Option<WorkspaceInit>,
+    /// Set at creation; immutable.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub instructions: Option<String>,
 }
 
 impl StoredWorkspace {
@@ -180,6 +186,7 @@ impl StoredWorkspace {
             expires_at: self.expires_at.clone(),
             error: self.error.clone(),
             init: self.init.clone(),
+            instructions: self.instructions.clone(),
         }
     }
     pub fn summary(&self) -> WorkspaceSummary {
@@ -347,6 +354,9 @@ pub struct Message {
     pub timings: Option<MessageTimings>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub usage: Option<MessageUsage>,
+    /// The workspace's instructions; only on the agent host's `messages/next`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub instructions: Option<String>,
 }
 
 impl Message {
@@ -489,6 +499,8 @@ pub struct MessageList {
 pub struct CreateWorkspace {
     pub ttl: Option<String>,
     pub labels: Option<Labels>,
+    /// Create only; ignored on update.
+    pub instructions: Option<String>,
 }
 
 pub type UpdateWorkspace = CreateWorkspace;

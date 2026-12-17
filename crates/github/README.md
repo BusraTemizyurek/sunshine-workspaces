@@ -42,7 +42,9 @@ Config is validated before listening: positive app ID, nonempty slug and
 secrets, RSA signing key, valid `owner/repo`, unique repo mappings, valid
 namespace names, and nonempty start labels. Unknown fields are rejected.
 `start` defaults to `{"label":"agent","mention":true}`; each repo's partial
-`start` override inherits global values. Repository matching is case-insensitive.
+`start` override inherits global values. `instructions` (global, or per repo
+overriding it; default `"Use the playbook skill."`, at most 100,000 characters)
+is sent as the workspace's `instructions` when a start creates it. Repository matching is case-insensitive.
 Mention matching is case-insensitive and requires a complete `@<app-slug>` token,
 not the prefix of another username.
 

@@ -70,6 +70,7 @@ async fn terminates_expired_and_keeps_rest() {
             CreateWorkspace {
                 ttl: Some("PT3H".into()),
                 labels: None,
+                instructions: None,
             },
         )
         .await

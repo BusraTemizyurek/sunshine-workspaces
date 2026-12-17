@@ -10,8 +10,13 @@ pub struct Config {
     pub app: App,
     #[serde(default)]
     pub start: Start,
+    /// Workspace instructions for repos without their own; defaults to [`DEFAULT_INSTRUCTIONS`].
+    #[serde(default)]
+    pub instructions: Option<String>,
     pub repos: Vec<Repo>,
 }
+
+pub const DEFAULT_INSTRUCTIONS: &str = "Use the playbook skill.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -66,6 +71,8 @@ pub struct Repo {
     pub namespace: String,
     #[serde(default)]
     start: StartOverride,
+    #[serde(default)]
+    instructions: Option<String>,
 }
 
 impl Repo {
@@ -74,6 +81,16 @@ impl Repo {
             label: self.start.label.clone().unwrap_or(global.label.clone()),
             mention: self.start.mention.unwrap_or(global.mention),
         }
+    }
+}
+
+impl Repo {
+    /// The instructions its new workspaces get: the repo's, else the global ones, else the default.
+    pub fn instructions<'a>(&'a self, global: Option<&'a str>) -> &'a str {
+        self.instructions
+            .as_deref()
+            .or(global)
+            .unwrap_or(DEFAULT_INSTRUCTIONS)
     }
 }
 
@@ -102,6 +119,16 @@ impl Config {
         if config.start.label.trim().is_empty() || config.repos.is_empty() {
             return Err(Error::Config(
                 "start label and repos must not be empty".into(),
+            ));
+        }
+        let too_long = |i: &Option<String>| {
+            i.as_deref()
+                .is_some_and(|i| i.encode_utf16().count() > 100_000)
+        };
+        if too_long(&config.instructions) || config.repos.iter().any(|r| too_long(&r.instructions))
+        {
+            return Err(Error::Config(
+                "instructions must be at most 100000 characters".into(),
             ));
         }
         let mut repos = HashSet::new();

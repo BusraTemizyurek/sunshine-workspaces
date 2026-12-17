@@ -732,6 +732,17 @@ impl AgentHost {
         Ok(())
     }
 
+    /// Whether the next turn resumes an existing agent session rather than starting one.
+    fn session_started(&self) -> bool {
+        if self.0.marker.exists() {
+            return true;
+        }
+        // A session Claude Code already saved can only be resumed, even if its first turn failed.
+        self.0.opts.agent == Agent::Claude
+            && self.0.opts.agent_cmd.is_none()
+            && self.events_file().is_some()
+    }
+
     /// Runs the agent for one prompt. The agent resumes the same session across turns.
     /// Runs one turn. `token` is the agent's credential for this turn (Claude only).
     async fn run_agent(&self, text: &str, mut env: EnvChanges, token: Option<&str>) -> Outcome {
@@ -770,12 +781,17 @@ impl AgentHost {
                 Some(o.copilot_home.to_string_lossy().into_owned()),
             ));
             let args = ["-c", cmd, "agent", text].map(String::from);
-            return run("sh", &args, &o.work_dir, &o.base_env, &env, user, None).await;
+            let outcome = run("sh", &args, &o.work_dir, &o.base_env, &env, user, None).await;
+            if outcome.exit_code == 0 && !self.0.marker.exists() {
+                let _ = std::fs::create_dir_all(&o.copilot_home);
+                let _ = std::fs::write(&self.0.marker, &self.0.session_id);
+            }
+            return outcome;
         }
         if o.agent == Agent::Claude {
             return self.run_claude(text, env, user, token).await;
         }
-        let started = self.0.marker.exists();
+        let started = self.session_started();
         let mut args: Vec<String> = [
             "-p",
             text,
@@ -810,8 +826,7 @@ impl AgentHost {
         token: Option<&str>,
     ) -> Outcome {
         let o = &self.0.opts;
-        // A session the CLI already saved can only be resumed, even if its first turn failed.
-        let started = self.0.marker.exists() || self.events_file().is_some();
+        let started = self.session_started();
         let mut args: Vec<String> = ["-p", text, "--dangerously-skip-permissions"]
             .map(String::from)
             .into();
@@ -1136,6 +1151,11 @@ impl AgentHost {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
+        let instructions = message
+            .get("instructions")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         if self.read_current().as_deref() == Some(id.as_str()) {
             // Re-delivered after this host restarted mid-turn: the agent died with the old process.
             self.log(&format!("message {id}: lost in a restart"));
@@ -1196,7 +1216,13 @@ impl AgentHost {
             .await
         {
             Ok(env) => match self.agent_token(&id).await {
-                Ok(token) => self.run_agent(&text, env, token.as_deref()).await,
+                Ok(token) => {
+                    let text = match instructions.as_deref() {
+                        Some(i) if !self.session_started() => format!("{i}\n\n{text}"),
+                        _ => text,
+                    };
+                    self.run_agent(&text, env, token.as_deref()).await
+                }
                 Err(e) => Outcome {
                     exit_code: 1,
                     stdout: String::new(),

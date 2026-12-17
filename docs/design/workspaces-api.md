@@ -99,6 +99,8 @@ if the key already exists. The box comes from the namespace's config.
 {
   ttl?: string;              // ISO 8601 duration, e.g. "P14D"; defaults to the namespace's defaultTtl
   labels?: Record<string, string>;   // caller-defined, opaque, filterable
+  instructions?: string;     // ≤ 100,000 chars; immutable. Prepended, with a blank line, to the
+                             // first message of each new agent session (not to later messages)
 }
 
 // Response: 201, or 409 (key exists)
@@ -112,12 +114,13 @@ if the key already exists. The box comes from the namespace's config.
   createdAt: string;
   lastActiveAt: string;
   expiresAt: string;
+  instructions?: string;     // as given at create
 }
 ```
 
 #### `PUT /workspaces/{key}`
 
-Update a workspace's mutable fields. The box can't change; to pick up new
+Update a workspace's mutable fields. The box and `instructions` can't change; to pick up new
 namespace box settings, delete and recreate.
 
 ```ts

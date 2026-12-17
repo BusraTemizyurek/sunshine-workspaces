@@ -438,7 +438,34 @@ pub fn workspace_body(body: &Value) -> Result<ws_core::types::CreateWorkspace, I
                 .map(|(k, v)| (k, v.as_str().unwrap_or_default().to_string()))
                 .collect()
         }),
+        instructions: None,
     })
+}
+
+/// `CreateWorkspace`: the update fields plus `instructions`.
+pub fn create_workspace_body(body: &Value) -> Result<ws_core::types::CreateWorkspace, Issues> {
+    let base = workspace_body(body);
+    let mut issues = match &base {
+        Err(e) => Issues {
+            list: e.list.clone(),
+        },
+        Ok(_) => Issues::default(),
+    };
+    let instructions = body.get("instructions").and_then(|v| {
+        Str {
+            min: None,
+            max: Some(100_000),
+            regex: None,
+        }
+        .value(&mut issues, Some(v), &field("instructions"))
+    });
+    match base {
+        Ok(mut input) if issues.is_empty() => {
+            input.instructions = instructions;
+            Ok(input)
+        }
+        _ => Err(issues),
+    }
 }
 
 /// `SendMessage`: returns the text and optional idempotency key.

@@ -30,6 +30,11 @@ export const CreateWorkspaceForm = ({ ns, onClose }: { ns: string; onClose: () =
               labels,
             }
           : {}),
+        ...(get("instructions")
+          ? {
+              instructions: get("instructions"),
+            }
+          : {}),
       });
       navigate(href(`/w/${encodeURIComponent(created.key)}`, ns));
     } catch (err) {
@@ -56,6 +61,12 @@ export const CreateWorkspaceForm = ({ ns, onClose }: { ns: string; onClose: () =
         </Field>
         <Field label="Labels" hint="name=value, comma separated">
           <input name="labels" placeholder="repo=web, pr=123" />
+        </Field>
+        <Field
+          label="Instructions"
+          hint="Optional. Sent before the first message of each new agent session"
+        >
+          <textarea name="instructions" rows={3} maxLength={100000} />
         </Field>
       </div>
       {error ? (

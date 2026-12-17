@@ -151,7 +151,15 @@ impl Integration {
                     .await?;
             } else {
                 self.workspaces
-                    .deliver(&repo.namespace, &route.key, route.start, delivery, &text)
+                    .deliver(
+                        &repo.namespace,
+                        &route.key,
+                        route
+                            .start
+                            .then(|| repo.instructions(self.config.instructions.as_deref())),
+                        delivery,
+                        &text,
+                    )
                     .await?;
             }
         }

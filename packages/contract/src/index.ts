@@ -98,12 +98,16 @@ export const Workspace = z.object({
     .optional(),
   /** Set when the namespace had an `init` command when the workspace was created. */
   init: WorkspaceInit.optional(),
+  /** Set at creation; sent to the agent ahead of the first message of each new agent session. */
+  instructions: z.string().optional(),
 });
 export type Workspace = z.infer<typeof Workspace>;
 
 export const CreateWorkspace = z.object({
   ttl: Duration.optional(),
   labels: Labels.optional(),
+  /** Immutable. Prepended (with a blank line) to the first message of each new agent session. */
+  instructions: z.string().max(100_000).optional(),
 });
 export type CreateWorkspace = z.infer<typeof CreateWorkspace>;
 

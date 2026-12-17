@@ -43,6 +43,7 @@ fn workspace(key: &str, state: WorkspaceState) -> StoredWorkspace {
         error: None,
         init_command: None,
         init: None,
+        instructions: None,
     }
 }
 
@@ -107,6 +108,7 @@ fn message(id: &str, created_at: &str, status: MessageStatus) -> Message {
         finished_at: None,
         timings: None,
         usage: None,
+        instructions: None,
     }
 }
 

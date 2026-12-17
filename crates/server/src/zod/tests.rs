@@ -84,6 +84,26 @@ fn reports_workspace_body_issues() {
         issues_of(workspace_body(&json!({"labels": []}))),
         json!([{"expected":"record","code":"invalid_type","path":["labels"],"message":"Invalid input: expected record, received array"}])
     );
+    assert_eq!(
+        create_workspace_body(&json!({"instructions": "hi"}))
+            .unwrap()
+            .instructions
+            .as_deref(),
+        Some("hi")
+    );
+    assert_eq!(
+        workspace_body(&json!({"instructions": "hi"}))
+            .unwrap()
+            .instructions,
+        None
+    );
+    let long = "x".repeat(100_001);
+    assert_eq!(
+        issues_of(create_workspace_body(
+            &json!({"ttl": "x", "instructions": long})
+        ))[1]["path"],
+        json!(["instructions"])
+    );
     for ok in ["P1D", "PT1H", "P1DT30M", "PT0S"] {
         assert!(is_duration(ok), "{ok}");
     }

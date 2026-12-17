@@ -13,6 +13,7 @@
     "label": "agent",
     "mention": true
   },
+  "instructions": "Use the playbook skill.",
   "repos": [
     {
       "repo": "acme/app",
@@ -23,7 +24,8 @@
       "namespace": "acme-api",
       "start": {
         "label": "ai"
-      }
+      },
+      "instructions": "Use the api-work skill."
     }
   ]
 }

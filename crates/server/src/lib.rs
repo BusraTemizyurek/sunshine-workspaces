@@ -215,7 +215,7 @@ async fn create_workspace(
     if !zod::is_workspace_key(&key) {
         return invalid("Invalid workspace key");
     }
-    let input = match zod::workspace_body(&body_json(&body)) {
+    let input = match zod::create_workspace_body(&body_json(&body)) {
         Ok(b) => b,
         Err(i) => return issues(i),
     };

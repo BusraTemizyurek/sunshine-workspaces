@@ -52,7 +52,24 @@ fn configuration_defaults_partial_overrides_and_validation() {
     let repo = cfg.repo("ACME/APP").unwrap();
     assert_eq!(repo.start(&cfg.start).label, "ai");
     assert!(!repo.start(&cfg.start).mention);
+    raw["instructions"] = json!("global");
+    raw["repos"][0]["instructions"] = json!("mine");
+    let cfg = config(raw.clone());
+    let repo = cfg.repo("acme/app").unwrap();
+    assert_eq!(repo.instructions(cfg.instructions.as_deref()), "mine");
+    raw["repos"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("instructions");
+    let cfg = config(raw.clone());
+    let repo = cfg.repo("acme/app").unwrap();
+    assert_eq!(repo.instructions(cfg.instructions.as_deref()), "global");
     let cfg = config(raw_config());
+    let repo = cfg.repo("acme/app").unwrap();
+    assert_eq!(
+        repo.instructions(cfg.instructions.as_deref()),
+        "Use the playbook skill."
+    );
     assert_eq!(cfg.start.label, "agent");
     assert!(cfg.start.mention);
     assert!(cfg
@@ -76,6 +93,7 @@ fn configuration_defaults_partial_overrides_and_validation() {
         ("/repos/0/repo", json!("../bad")),
         ("/repos/0/namespace", json!("UPPER")),
         ("/repos/0/start/label", json!(" ")),
+        ("/instructions", json!("x".repeat(100_001))),
     ] {
         let mut invalid = raw.clone();
         *invalid.pointer_mut(pointer).unwrap() = value;
@@ -272,7 +290,10 @@ async fn start_label_and_mentions_forward_payload_and_delivery_id() {
             chunk[0].path,
             "/api/v1/namespaces/test/workspaces/gh:acme%2Fapp:issue:42"
         );
-        assert_eq!(chunk[0].body, json!({}));
+        assert_eq!(
+            chunk[0].body,
+            json!({"instructions": "Use the playbook skill."})
+        );
         assert!(chunk[1].path.ends_with("/messages"));
         assert_eq!(
             chunk[1].body["idempotencyKey"],

@@ -124,6 +124,12 @@ fn message(id: &str, text: &str) -> Reply {
     )
 }
 
+fn message_with(id: &str, text: &str, instructions: &str) -> Reply {
+    ok(
+        json!({"id": id, "text": text, "status": "running", "createdAt": "1970-01-01T00:00:00.000Z", "instructions": instructions}),
+    )
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/test-tmp/agent-host")
@@ -362,9 +368,11 @@ async fn starts_the_copilot_session_on_the_first_turn_and_resumes_it_later() {
     let s = setup(
         "session",
         vec![
-            message("m1", "one"),
+            message_with("m1", "one", "rules"),
             ok(json!({})),
-            message("m2", "two"),
+            message_with("m2", "two", "rules"),
+            ok(json!({})),
+            message_with("m3", "three", "rules"),
             ok(json!({})),
         ],
         None,
@@ -379,15 +387,20 @@ async fn starts_the_copilot_session_on_the_first_turn_and_resumes_it_later() {
     let id = session_id_for("ns/k1");
     assert_eq!(
         s.svc.body(1)["answer"],
-        format!("-p one --allow-all --no-ask-user --no-auto-update --silent --session-id {id}\n")
+        format!("-p rules\n\none --allow-all --no-ask-user --no-auto-update --silent --session-id {id}\n")
     );
     assert_eq!(
         s.svc.body(3)["answer"],
         format!("-p two --allow-all --no-ask-user --no-auto-update --silent --resume={id}\n")
     );
+    let marker = s.home.join("workspaces-session-started");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), id);
+    // A lost session starts over, with the instructions again.
+    std::fs::remove_file(&marker).unwrap();
+    s.host.step().await;
     assert_eq!(
-        std::fs::read_to_string(s.home.join("workspaces-session-started")).unwrap(),
-        id
+        s.svc.body(5)["answer"],
+        format!("-p rules\n\nthree --allow-all --no-ask-user --no-auto-update --silent --session-id {id}\n")
     );
 }
 
@@ -880,16 +893,17 @@ async fn starts_the_claude_session_on_the_first_turn_and_resumes_it_later() {
         "claude",
         r#"echo "$@ config=$CLAUDE_CONFIG_DIR"
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/-work"
-echo '{"type":"user"}' >> "$CLAUDE_CONFIG_DIR/projects/-work/$(echo "$@" | sed 's/.* //').jsonl""#,
+for a; do last=$a; done
+echo '{"type":"user"}' >> "$CLAUDE_CONFIG_DIR/projects/-work/$last.jsonl""#,
     );
     let s = setup(
         "claude-session",
         // Each turn posts its events, then its result.
         vec![
-            message("m1", "one"),
+            message_with("m1", "one", "rules"),
             ok(json!({})),
             ok(json!({})),
-            message("m2", "two"),
+            message_with("m2", "two", "rules"),
             ok(json!({})),
             ok(json!({})),
         ],
@@ -916,7 +930,7 @@ echo '{"type":"user"}' >> "$CLAUDE_CONFIG_DIR/projects/-work/$(echo "$@" | sed '
         answers,
         [
             format!(
-                "-p one --dangerously-skip-permissions --session-id {id} config={}\n",
+                "-p rules\n\none --dangerously-skip-permissions --session-id {id} config={}\n",
                 config.display()
             ),
             format!(

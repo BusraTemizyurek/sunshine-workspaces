@@ -263,6 +263,7 @@ impl Messages {
             finished_at: None,
             timings: None,
             usage: None,
+            instructions: None,
         };
         let init_failed = w.value.init.as_ref().map(|i| i.status) == Some(InitStatus::Failed);
         if init_failed {
@@ -418,7 +419,14 @@ impl Messages {
         let deadline = Instant::now() + Duration::from_millis(wait_ms);
         loop {
             if let Some(m) = self.claim(ns, key).await? {
-                return Ok(Some(m.wire()));
+                let instructions = match self.store().get_workspace(ns, key).await? {
+                    Some(w) => w.value.instructions,
+                    None => None,
+                };
+                return Ok(Some(Message {
+                    instructions,
+                    ..m.wire()
+                }));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {

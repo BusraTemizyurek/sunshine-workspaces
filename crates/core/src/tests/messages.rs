@@ -482,3 +482,37 @@ async fn observer_told_and_cannot_break() {
         ["lifecycle create", "message done 1"]
     );
 }
+
+#[tokio::test]
+async fn keeps_instructions_from_creation_and_hands_them_to_the_agent_host() {
+    let (core, _) = setup().await;
+    let c = ctx();
+    core.workspaces
+        .create(
+            &c,
+            "n",
+            "i",
+            crate::types::CreateWorkspace {
+                instructions: Some("Use the playbook skill.".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    core.workspaces
+        .update(&c, "n", "i", Default::default())
+        .await
+        .unwrap();
+    let w = core.workspaces.get(&c, "n", "i").await.unwrap();
+    assert_eq!(w.instructions.as_deref(), Some("Use the playbook skill."));
+    let sent = core.messages.send(&c, "n", "i", "go").await.unwrap();
+    assert_eq!(sent.instructions, None);
+    let claimed = core.messages.next(&c, "n", "i", 0).await.unwrap().unwrap();
+    assert_eq!(
+        claimed.instructions.as_deref(),
+        Some("Use the playbook skill.")
+    );
+    core.messages.send(&c, "n", "w", "go").await.unwrap();
+    let plain = core.messages.next(&c, "n", "w", 0).await.unwrap().unwrap();
+    assert_eq!(plain.instructions, None);
+}

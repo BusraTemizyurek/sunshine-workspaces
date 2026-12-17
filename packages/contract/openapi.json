@@ -1913,6 +1913,9 @@
             "required": [
               "status"
             ]
+          },
+          "instructions": {
+            "type": "string"
           }
         },
         "required": [
@@ -2931,6 +2934,10 @@
             "additionalProperties": {
               "type": "string"
             }
+          },
+          "instructions": {
+            "type": "string",
+            "maxLength": 100000
           }
         }
       },
