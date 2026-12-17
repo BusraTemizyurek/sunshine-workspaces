@@ -9,6 +9,8 @@ The server serves the built assets (`dist/public`) at `/`; client routes (`/`, `
 
 Pages: workspace list (search, state filter, create, polling) and workspace detail (edit ttl/labels, terminate; a terminated workspace shows its history with no composer, with Conversation and Metrics tabs: transcript plus composer, and usage plus box lifecycle from `GET …/metrics`; see `docs/design/telemetry.md`). Namespaces list (`/namespaces`: each namespace's workspace counts and usage) and namespace detail (`/n/:ns`: stats, daily trend, cost per workspace, models, tools, recent errors, config summary and workspaces, from `GET /namespaces/{ns}/metrics`); both take `?days=7|30|90` (default 30) and poll every 30 s while visible. Namespace via `?ns=`, picked from the namespaces declared in server config (read-only; no namespace create/edit UI).
 
+Clearing the TTL field when editing a workspace leaves its existing TTL unchanged.
+
 Hibernate is shown only for a ready workspace after its inbox has loaded, with no queued or running messages, send in progress, or pending/running init. Conversation polling checks the whole inbox independently of the newest message's status; workspace polling follows active init until it finishes. The server remains authoritative if activity races a click.
 
 ## Structure

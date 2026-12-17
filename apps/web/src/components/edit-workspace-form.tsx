@@ -17,6 +17,7 @@ export const EditWorkspaceForm = ({
   const onSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
+    const ttl = String(data.get("ttl") ?? "").trim();
     const labels = parseLabels(String(data.get("labels") ?? ""));
     if (typeof labels === "string") {
       setError(labels);
@@ -25,7 +26,11 @@ export const EditWorkspaceForm = ({
     try {
       onDone(
         await api.updateWorkspace(ns, w.key, {
-          ttl: String(data.get("ttl") ?? "").trim(),
+          ...(ttl
+            ? {
+                ttl,
+              }
+            : {}),
           labels,
         }),
       );
