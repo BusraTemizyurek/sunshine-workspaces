@@ -257,6 +257,33 @@ async fn preserves_repo_keys_and_exposes_the_workspace_branch() {
 }
 
 #[tokio::test]
+async fn waits_for_background_tasks_up_to_the_workspace_ttl() {
+    let cmd = r#"printf '%s' "$COPILOT_TASK_WAIT_TIMEOUT_SECONDS""#;
+    let with_ttl = ok(
+        json!({"id": "m1", "text": "hi", "status": "running", "createdAt": "1970-01-01T00:00:00.000Z", "ttlSeconds": 86400}),
+    );
+    let s = setup(
+        "task-wait",
+        vec![with_ttl, ok(json!({}))],
+        Some(cmd),
+        Extra::default(),
+    )
+    .await;
+    assert!(s.host.step().await);
+    assert_eq!(s.svc.result(), json!({"answer": "86400"}));
+
+    let s = setup(
+        "task-wait-default",
+        vec![message("m1", "hi"), ok(json!({}))],
+        Some(cmd),
+        Extra::default(),
+    )
+    .await;
+    assert!(s.host.step().await);
+    assert_eq!(s.svc.result(), json!({"answer": "1209600"}));
+}
+
+#[tokio::test]
 async fn ends_the_turn_and_leaves_background_processes_running() {
     let s = setup(
         "leftovers",

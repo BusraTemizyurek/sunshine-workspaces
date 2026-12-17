@@ -357,6 +357,9 @@ pub struct Message {
     /// The workspace's instructions; only on the agent host's `messages/next`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub instructions: Option<String>,
+    /// The workspace's idle TTL in seconds; only on the agent host's `messages/next`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ttl_seconds: Option<i64>,
 }
 
 impl Message {

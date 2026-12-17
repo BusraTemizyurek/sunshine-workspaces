@@ -512,6 +512,7 @@ async fn keeps_instructions_from_creation_and_hands_them_to_the_agent_host() {
         claimed.instructions.as_deref(),
         Some("Use the playbook skill.")
     );
+    assert_eq!(claimed.ttl_seconds, Some(14 * 24 * 3600));
     core.messages.send(&c, "n", "w", "go").await.unwrap();
     let plain = core.messages.next(&c, "n", "w", 0).await.unwrap().unwrap();
     assert_eq!(plain.instructions, None);

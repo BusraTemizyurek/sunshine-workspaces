@@ -264,6 +264,7 @@ impl Messages {
             timings: None,
             usage: None,
             instructions: None,
+            ttl_seconds: None,
         };
         let init_failed = w.value.init.as_ref().map(|i| i.status) == Some(InitStatus::Failed);
         if init_failed {
@@ -419,12 +420,16 @@ impl Messages {
         let deadline = Instant::now() + Duration::from_millis(wait_ms);
         loop {
             if let Some(m) = self.claim(ns, key).await? {
-                let instructions = match self.store().get_workspace(ns, key).await? {
-                    Some(w) => w.value.instructions,
-                    None => None,
+                let (instructions, ttl_seconds) = match self.store().get_workspace(ns, key).await? {
+                    Some(w) => (
+                        w.value.instructions,
+                        crate::duration_ms(&w.value.ttl).map(|ms| ms / 1000),
+                    ),
+                    None => (None, None),
                 };
                 return Ok(Some(Message {
                     instructions,
+                    ttl_seconds,
                     ..m.wire()
                 }));
             }

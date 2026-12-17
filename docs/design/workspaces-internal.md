@@ -101,6 +101,9 @@ Boxes call `/internal/v1/namespaces/{ns}/workspaces/{key}/…` with
   message per workspace. The message carries the workspace's `instructions`
   (if any); the host prepends them, with a blank line, when the turn starts a
   new agent session (no session marker yet), so a lost session gets them again.
+  It also carries `ttlSeconds`, the workspace's idle TTL, which the host passes
+  to the agent as `COPILOT_TASK_WAIT_TIMEOUT_SECONDS`, so background agents
+  outliving the main turn are waited for up to the TTL.
 - `POST events` with `{offset, lines[]}` appends new complete lines of
   the agent's session log (Copilot's `events.jsonl`, or Claude Code's session
   records; `offset` is the box's byte offset, informational).

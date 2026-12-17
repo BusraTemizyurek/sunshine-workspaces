@@ -109,6 +109,7 @@ fn message(id: &str, created_at: &str, status: MessageStatus) -> Message {
         timings: None,
         usage: None,
         instructions: None,
+        ttl_seconds: None,
     }
 }
 

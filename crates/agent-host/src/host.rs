@@ -200,6 +200,8 @@ pub const AGENT_USER: &str = "agent";
 
 pub const RESTARTED_ERROR: &str = "lost: the agent host restarted during the turn";
 pub const INIT_RESTARTED_ERROR: &str = "lost: the agent host restarted during init";
+/// `COPILOT_TASK_WAIT_TIMEOUT_SECONDS` when the message has no `ttlSeconds`.
+const DEFAULT_TASK_WAIT_SECONDS: i64 = 14 * 24 * 60 * 60;
 /// Matches the service's `INIT_TIMEOUT_MS`.
 const INIT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
@@ -1156,6 +1158,11 @@ impl AgentHost {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let ttl_seconds = message
+            .get("ttlSeconds")
+            .and_then(Value::as_i64)
+            .filter(|s| *s > 0)
+            .unwrap_or(DEFAULT_TASK_WAIT_SECONDS);
         if self.read_current().as_deref() == Some(id.as_str()) {
             // Re-delivered after this host restarted mid-turn: the agent died with the old process.
             self.log(&format!("message {id}: lost in a restart"));
@@ -1215,8 +1222,13 @@ impl AgentHost {
             .credentials(&token_path, &credentials, &refresh, copilot)
             .await
         {
-            Ok(env) => match self.agent_token(&id).await {
+            Ok(mut env) => match self.agent_token(&id).await {
                 Ok(token) => {
+                    // Copilot otherwise gives up on background agents 600 s after the main turn ends.
+                    env.push((
+                        "COPILOT_TASK_WAIT_TIMEOUT_SECONDS".into(),
+                        Some(ttl_seconds.to_string()),
+                    ));
                     let text = match instructions.as_deref() {
                         Some(i) if !self.session_started() => format!("{i}\n\n{text}"),
                         _ => text,
