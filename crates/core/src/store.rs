@@ -97,6 +97,17 @@ pub struct Store {
 }
 
 impl Store {
+    /// Stable ownership label for boxes created by services sharing this store.
+    pub async fn box_owner(&self) -> R<String> {
+        loop {
+            if let Some(owner) = self.read::<String>("service", "box-owner").await? {
+                return Ok(owner.value);
+            }
+            let (_, owner) = crate::messages::new_box_token();
+            self.put("service", "box-owner", json!(owner), None).await?;
+        }
+    }
+
     pub fn new(backend: Arc<dyn Backend>, transcripts: Arc<dyn TranscriptStore>) -> Self {
         Store {
             aggregates: Aggregates::new(backend.clone()),

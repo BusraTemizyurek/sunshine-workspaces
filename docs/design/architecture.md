@@ -63,12 +63,14 @@ Compute abstraction. Gives Workspaces a durable box without exposing the
 backend.
 
 **Implemented today:** a `BoxRuntime` interface (`ws-box`, `crates/box`) with
-`create`, `hibernate`, `resume` and `destroy`. Each box type is its own crate that exports
+`create`, `hibernate`, `resume` and `destroy`, plus optional managed inventory
+and live/snapshot existence checks for startup reconciliation. Each box type is its own crate that exports
 a runtime factory and a parser for its settings; the server's config
 validates each namespace's `box` against them. Types today: `docker`
 (`ws-box-docker`: a `sleep infinity` container labelled
-`workspaces.managed=true`, `workspaces.namespace` and `workspaces.key`; only
-labelled containers are ever removed) and `fake` (in memory, for tests and
+`workspaces.managed=true`, `workspaces.namespace`, `workspaces.key` and a stable
+store-specific `workspaces.owner`; only managed containers are ever removed,
+and orphan inventory is scoped to the owner and configured namespace) and `fake` (in memory, for tests and
 dev). A workspace stores the box settings it was created with, so it is
 destroyed by the right runtime even after config changes. New types (e.g.
 ACA sandboxes, Azure VMs) are added as new packages.

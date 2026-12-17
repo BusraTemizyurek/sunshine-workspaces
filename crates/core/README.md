@@ -6,6 +6,20 @@ Namespaces are passed in as `NamespaceDef`s (`create_core(CoreDeps { namespaces,
 
 Each workspace owns a box, created and destroyed through the `BoxRuntime` returned by the injected `runtime_for(box_settings)` (defaults to one in-memory fake). The workspace record stores the box settings used at creation, and terminate uses those.
 
+`core.reconcile(ctx)` runs once at startup, before requests or background mutation.
+It scans every workspace page in configured namespaces, checking current and
+stored runtime settings. Interrupted `creating` records become `failed` (their
+persisted boxes are destroyed, never adopted with lost credentials); interrupted
+`terminating` records finish through the existing cancellation/teardown path,
+even when destroy already happened. Authoritatively missing refs become `failed`;
+unknown existence is preserved, and runtime errors abort startup. Inventories
+include snapshots so hibernated workspaces are not mistaken for missing boxes.
+Managed inventory refs with no matching record ref are destroyed; unsupported
+inventory skips orphan cleanup. The returned `ReconcileReport` counts
+`orphans_removed` and `records_fixed`. This is not a periodic/concurrent sweeper.
+`Store::box_owner()` atomically initializes a stable identity at
+partition `service`, key `box-owner`, used by the server to scope Docker ownership.
+
 Workspaces persist through `Store::new(backend)` over a `ws-store` `Backend` (defaults to the in-memory backend). Updates and deletes are conditional on the etag read, so concurrent writers get `Conflict` instead of lost updates. Partition: `workspaces/<namespace>` (key = workspace key).
 
 Messages live in partition `messages/<namespace>/<key>` with ids that sort by creation. `messages.next` claims the oldest queued message by etag CAS (at most one running per workspace), and `messages.complete` records the answer or error. At create, each box gets a random token (only its sha256 is stored) and `boxEnv` plus `WORKSPACES_TOKEN`/`WORKSPACES_WORKSPACE` as env. `messages.authorize` checks the token. `workspaces.terminate` (`DELETE`) moves a workspace to `terminating`, marks its queued and running messages `cancelled`, destroys the box and its snapshots and leaves it `terminated`, keeping record, messages and logs; terminated workspaces take no messages (`Conflict`), can't be updated or resumed, and keep their key.

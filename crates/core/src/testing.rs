@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use ws_box::{
     fake_runtime, BoxCapabilities, BoxError, BoxRef, BoxRuntime, BoxSettings, BoxSpec, FakeRuntime,
+    ManagedBox,
 };
 
 use crate::namespaces::NamespaceDef;
@@ -25,6 +26,8 @@ mod lifecycle_tests;
 mod messages_tests;
 #[path = "tests/namespace_metrics.rs"]
 mod namespace_metrics_tests;
+#[path = "tests/reconcile.rs"]
+mod reconcile_tests;
 #[path = "tests/usage.rs"]
 mod usage_tests;
 #[path = "tests/workspaces.rs"]
@@ -70,6 +73,9 @@ pub struct Flaky {
     pub fail_destroy: Mutex<Option<String>>,
     pub fail_hibernate: Mutex<Option<String>>,
     pub fail_resume: Mutex<Option<String>>,
+    pub fail_list: Mutex<Option<String>>,
+    pub fail_exists: Mutex<Option<String>>,
+    pub unsupported_inventory: Mutex<bool>,
     pub calls: Mutex<Vec<String>>,
     pub destroyed: Mutex<Vec<String>>,
     /// Held for writing to make `destroy` wait.
@@ -96,6 +102,20 @@ impl Flaky {
 impl BoxRuntime for Flaky {
     fn capabilities(&self) -> BoxCapabilities {
         self.inner.capabilities()
+    }
+    async fn list(&self, ns: &str) -> Result<Option<Vec<ManagedBox>>, BoxError> {
+        self.check("list", &self.fail_list)?;
+        if *self.unsupported_inventory.lock().unwrap() {
+            return Ok(None);
+        }
+        self.inner.list(ns).await
+    }
+    async fn exists(&self, r: &str) -> Result<Option<bool>, BoxError> {
+        self.check("exists", &self.fail_exists)?;
+        if *self.unsupported_inventory.lock().unwrap() {
+            return Ok(None);
+        }
+        self.inner.exists(r).await
     }
     async fn create(&self, spec: BoxSpec) -> Result<BoxRef, BoxError> {
         self.check("create", &self.fail_create)?;

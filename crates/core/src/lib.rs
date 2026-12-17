@@ -200,6 +200,13 @@ pub struct Core {
     pub store: Store,
 }
 
+impl Core {
+    /// Reconcile configured namespaces before serving or starting background loops.
+    pub async fn reconcile(&self, ctx: &Ctx) -> CoreResult<workspaces::ReconcileReport> {
+        self.workspaces.reconcile(ctx).await
+    }
+}
+
 /// Revokes a message's GitHub tokens once it finishes, however it finished.
 struct Releasing {
     github: github::Github,

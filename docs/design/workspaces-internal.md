@@ -27,8 +27,11 @@ How the Workspaces Service is built inside. For the components around it, see
     wake the box, deliver the message, collect the output, and hibernate when
     idle.
   - **Reaper**: a periodic sweep. It expires TTLs, hibernates boxes left
-    idle, deletes orphaned boxes and retries workspaces stuck in a
+    idle and retries workspaces stuck in a
     transition.
+  - **Startup reconciliation**: before serving or starting background loops,
+    compares stored workspaces and managed runtime inventories, removes orphans
+    and recovers interrupted create/terminate operations (see below).
   - **Box runtimes**: `create`, `hibernate`, `resume` and `destroy`
     through the `BoxRuntime` interface, one runtime per box type (Docker,
     fake), picked by the box settings stored on each workspace.
@@ -76,6 +79,7 @@ builds everything once per process and passes each part only what it needs:
 let namespaces = load_namespaces(&env)?;          // WORKSPACES_CONFIG, validated at startup
 let runtime_for = ...;                            // one runtime per box type (and Docker socket)
 let core = create_core(CoreDeps { namespaces, runtime_for, store: Store::new(backend, transcripts), .. });
+core.reconcile(&Ctx::new("startup-reconcile")).await?;
 serve(create_app(core));
 ```
 
@@ -283,6 +287,53 @@ doubling up to 5 min (App tokens only; the shared token is not refreshed). The
 dir is removed when the turn ends.
 
 ## Re-attach after a restart
+
+### Startup reconciliation
+
+`core.reconcile(ctx)` runs once from Rust `main.rs`, before any listener,
+backfill or background mutation. It enumerates **every page** of each configured
+namespace's workspace records and inventories its current runtime and all
+runtimes referenced by stored box settings. Removed namespaces are out of scope.
+
+- Optional `BoxRuntime.list(namespace)` returns managed `{reference, namespace,
+  key}` entries, including hibernated resources/snapshots. Unsupported (`None`)
+  skips orphan cleanup, not record recovery. A ref without a matching workspace
+  key/ref is an orphan and is destroyed; matching by key alone would leak a
+  second box from an interrupted create.
+- Optional `exists(ref)` checks live **and hibernated** refs. Only authoritative
+  `Some(false)` fails a workspace with `Workspace box is missing`. Unknown
+  (`None`) preserves it. Errors abort startup; an unreachable provider must
+  never be mistaken for an empty inventory or a missing box. Runtimes such as
+  ACA that do not implement these optional methods retain their snapshot
+  semantics and skip those checks.
+- Interrupted `creating` records become `failed`; any persisted ref is
+  destroyed. We do not retry/adopt because credentials or env may not have
+  been persisted. A crash before any record/ref was persisted leaves an
+  inventory orphan, cleaned in the same pass.
+- `terminating` (the current delete state) finishes immediately through the
+  existing message cancellation and idempotent destroy path, including a crash
+  after destroy but before persisting `terminated`. Records/messages/logs
+  retain their normal retention policy. Record fixes use etag CAS.
+- Returns `ReconcileReport { orphans_removed, records_fixed }`; the server logs
+  these as structured `orphansRemoved` and `recordsFixed`. Failure stops startup
+  and a restart retries. There is deliberately no periodic reconciliation:
+  deleting apparent orphans while creates run requires coordination/leases.
+
+**Shared Docker hosts:** the store atomically creates a random stable ownership
+identity (`service` partition, `box-owner` key). The server passes it to Docker
+runtimes, which label new containers `workspaces.owner=<identity>`. Inventory
+uses `all=true` (including stopped/hibernated containers) and label filters
+`workspaces.managed=true`, owner, and namespace; labels are verified again.
+Destroy verifies managed=true and refuses a different explicit owner.
+Unmanaged containers, other service owners and namespaces outside config are
+never swept. Ownerless containers from older versions are not claimed as
+orphans, but known stored refs still support lifecycle operations. Preserve the
+state store across restarts; losing it also loses the safe ownership scope.
+Changing Docker socket/config after losing all records for an old runtime
+cannot discover its resources. Startup assumes this service's mutations are
+quiescent; concurrent replica reconciliation would require leases.
+
+### Agent and message recovery
 
 The agent host is the box's main process, so if it dies its agent dies too.
 Nothing about a turn is kept in service memory; it is all in the store.

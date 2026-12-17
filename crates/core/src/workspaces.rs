@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use futures::future::{BoxFuture, FutureExt, Shared};
 use tokio::sync::Mutex;
-use ws_box::BoxSpec;
+use ws_box::{BoxRuntime, BoxSpec};
 
 use crate::lifecycle::{expires_at, record_lifecycle, report_delete};
 use crate::messages::{cancel_message, new_box_token};
@@ -11,7 +11,8 @@ use crate::store::{Store, Versioned, WorkspaceListOptions};
 use crate::time::{iso, parse_f, Clock};
 use crate::types::{
     CreateWorkspace, InitStatus, Labels, LifecycleKind, LifecycleTrigger, StoredWorkspace,
-    UpdateWorkspace, Workspace, WorkspaceInit, WorkspaceList, WorkspaceListQuery, WorkspaceState,
+    UpdateWorkspace, Workspace, WorkspaceError, WorkspaceInit, WorkspaceList, WorkspaceListQuery,
+    WorkspaceState,
 };
 use crate::{
     err, notify, CoreError, CoreResult, Ctx, Defs, ErrorKind, MessageFinished, Observer, RuntimeFor,
@@ -46,6 +47,12 @@ pub struct ExpirySweepReport {
     pub skipped: u64,
     /// Expired, but the box could not be destroyed; retried next pass.
     pub failed: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReconcileReport {
+    pub orphans_removed: u64,
+    pub records_fixed: u64,
 }
 
 fn parse_labels(pairs: &[String]) -> Labels {
@@ -105,6 +112,126 @@ impl Workspaces {
         iso((self.d().now)())
     }
 
+    /// Startup only: callers must not serve requests or run background mutation
+    /// until this completes. Runtime errors abort startup rather than imply absence.
+    pub async fn reconcile(&self, ctx: &Ctx) -> CoreResult<ReconcileReport> {
+        let d = self.d();
+        let unavailable = |e| CoreError {
+            kind: ErrorKind::Unavailable,
+            message: format!("Box reconciliation failed: {e}"),
+        };
+        let mut report = ReconcileReport::default();
+        for (ns, def) in d.defs.iter() {
+            let mut records = Vec::new();
+            let mut after = None;
+            loop {
+                let page = d
+                    .store
+                    .list_workspaces(
+                        ns,
+                        &WorkspaceListOptions {
+                            after,
+                            limit: 256,
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                after = page.last().map(|w| w.key.clone());
+                let done = page.len() < 256;
+                records.extend(page);
+                if done {
+                    break;
+                }
+            }
+            // Inventory every runtime still referenced by this namespace, not
+            // just its current config (settings may have changed since create).
+            let mut runtimes: Vec<Arc<dyn BoxRuntime>> = Vec::new();
+            for settings in std::iter::once(&def.box_settings)
+                .chain(records.iter().filter_map(|w| w.box_settings.as_ref()))
+            {
+                let rt = (d.runtime_for)(settings).map_err(&unavailable)?;
+                if !runtimes.iter().any(|r| Arc::ptr_eq(r, &rt)) {
+                    runtimes.push(rt);
+                }
+            }
+            let mut inventories = Vec::new();
+            for rt in &runtimes {
+                inventories.push(rt.list(ns).await.map_err(&unavailable)?);
+            }
+            let retained: HashSet<_> = records
+                .iter()
+                .map(|w| (w.key.clone(), w.box_ref.clone()))
+                .collect();
+            for w in records {
+                if w.state == WorkspaceState::Terminating {
+                    self.terminate(ctx, ns, &w.key).await?;
+                    report.records_fixed += 1;
+                    continue;
+                }
+                if matches!(w.state, WorkspaceState::Terminated | WorkspaceState::Failed) {
+                    continue;
+                }
+                let rt = (d.runtime_for)(w.box_settings.as_ref().unwrap_or(&def.box_settings))
+                    .map_err(&unavailable)?;
+                let reason = if w.state == WorkspaceState::Creating {
+                    // The original token/env may never have been persisted.
+                    // Don't adopt a half-created box with unusable credentials.
+                    if !w.box_ref.is_empty() {
+                        rt.destroy(&w.box_ref).await.map_err(&unavailable)?;
+                    }
+                    Some("Workspace creation was interrupted by a service restart")
+                } else if !w.box_ref.is_empty()
+                    && rt.exists(&w.box_ref).await.map_err(&unavailable)? == Some(false)
+                {
+                    Some("Workspace box is missing")
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    let Some(current) = d.store.get_workspace(ns, &w.key).await? else {
+                        continue;
+                    };
+                    if current.value != w {
+                        return err(
+                            ErrorKind::Conflict,
+                            "Workspace changed during reconciliation",
+                        );
+                    }
+                    let mut next = w;
+                    next.state = WorkspaceState::Failed;
+                    next.state_since = Some(self.now_iso());
+                    next.token_hash = None;
+                    next.rotate_hashes.clear();
+                    next.error = Some(WorkspaceError {
+                        title: reason.into(),
+                        detail: None,
+                    });
+                    if !d.store.update_workspace(ns, &next, &current.etag).await? {
+                        return err(
+                            ErrorKind::Conflict,
+                            "Workspace changed during reconciliation",
+                        );
+                    }
+                    report.records_fixed += 1;
+                }
+            }
+            for (rt, inventory) in runtimes.iter().zip(inventories) {
+                for b in inventory.unwrap_or_default() {
+                    if b.namespace == *ns && !retained.contains(&(b.key, b.reference.clone())) {
+                        // Different runtime settings can inventory the same
+                        // provider (e.g. Docker networks on one socket).
+                        if rt.exists(&b.reference).await.map_err(&unavailable)? == Some(false) {
+                            continue;
+                        }
+                        rt.destroy(&b.reference).await.map_err(&unavailable)?;
+                        report.orphans_removed += 1;
+                    }
+                }
+            }
+        }
+        Ok(report)
+    }
+
     /// Ends a claimed (`terminating`) workspace: cancels its queued and running
     /// messages, destroys the box (and its snapshots), then marks it
     /// `terminated`. The record, messages and logs are kept until retention ends.
@@ -133,16 +260,20 @@ impl Workspaces {
                 });
             }
         }
-        let destroyed = match claimed
-            .box_settings
-            .clone()
-            .or_else(|| d.defs.get(ns).map(|n| n.box_settings.clone()))
-        {
-            None => Err(format!("No box settings for workspace '{key}'")),
-            Some(settings) => match (d.runtime_for)(&settings) {
-                Ok(rt) => rt.destroy(&claimed.box_ref).await,
-                Err(e) => Err(e),
-            },
+        let destroyed = if claimed.box_ref.is_empty() {
+            Ok(())
+        } else {
+            match claimed
+                .box_settings
+                .clone()
+                .or_else(|| d.defs.get(ns).map(|n| n.box_settings.clone()))
+            {
+                None => Err(format!("No box settings for workspace '{key}'")),
+                Some(settings) => match (d.runtime_for)(&settings) {
+                    Ok(rt) => rt.destroy(&claimed.box_ref).await,
+                    Err(e) => Err(e),
+                },
+            }
         };
         if let Err(e) = destroyed {
             record_lifecycle(

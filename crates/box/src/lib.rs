@@ -18,6 +18,14 @@ pub struct BoxSpec {
 /// Opaque, runtime-specific handle (e.g. a container id).
 pub type BoxRef = String;
 
+/// A managed live box or hibernated snapshot. Inventory must include both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedBox {
+    pub reference: BoxRef,
+    pub namespace: String,
+    pub key: String,
+}
+
 /// What a runtime keeps across hibernate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,6 +49,16 @@ pub type BoxError = String;
 #[async_trait]
 pub trait BoxRuntime: Send + Sync {
     fn capabilities(&self) -> BoxCapabilities;
+    /// Complete inventory in this service's ownership scope and namespace.
+    /// `None` means unsupported, not an empty inventory.
+    async fn list(&self, _namespace: &str) -> Result<Option<Vec<ManagedBox>>, BoxError> {
+        Ok(None)
+    }
+    /// Checks either a live or hibernated ref. Only an authoritative absence
+    /// returns `Some(false)`; unsupported checks return `None`, failures return Err.
+    async fn exists(&self, _r: &str) -> Result<Option<bool>, BoxError> {
+        Ok(None)
+    }
     async fn create(&self, spec: BoxSpec) -> Result<BoxRef, BoxError>;
     /// Idempotent: destroying an unknown or already-destroyed ref succeeds.
     /// Also removes any snapshots the box left behind.
@@ -124,6 +142,25 @@ impl BoxRuntime for FakeRuntime {
         BoxCapabilities {
             snapshot: Snapshot::Disk,
         }
+    }
+    async fn list(&self, namespace: &str) -> Result<Option<Vec<ManagedBox>>, BoxError> {
+        let s = self.state.lock().unwrap();
+        Ok(Some(
+            s.boxes
+                .iter()
+                .chain(s.snapshots.iter())
+                .filter(|(_, b)| b.spec.namespace == namespace)
+                .map(|(r, b)| ManagedBox {
+                    reference: r.clone(),
+                    namespace: b.spec.namespace.clone(),
+                    key: b.spec.key.clone(),
+                })
+                .collect(),
+        ))
+    }
+    async fn exists(&self, r: &str) -> Result<Option<bool>, BoxError> {
+        let s = self.state.lock().unwrap();
+        Ok(Some(s.boxes.contains_key(r) || s.snapshots.contains_key(r)))
     }
     async fn create(&self, spec: BoxSpec) -> Result<BoxRef, BoxError> {
         let mut s = self.state.lock().unwrap();

@@ -81,7 +81,7 @@ fn load_namespaces() -> Result<Vec<NamespaceDef>, String> {
 }
 
 /// One runtime per box type (and Docker socket or sandbox group), shared by every namespace using it.
-fn runtimes() -> RuntimeFor {
+fn runtimes(owner: String) -> RuntimeFor {
     let cache: Mutex<HashMap<String, Arc<dyn BoxRuntime>>> = Mutex::new(HashMap::new());
     Arc::new(move |b: &BoxSettings| {
         let value = serde_json::to_value(b).map_err(|e| e.to_string())?;
@@ -116,6 +116,7 @@ fn runtimes() -> RuntimeFor {
             "docker" => Arc::new(create_docker_runtime(DockerRuntimeOptions {
                 socket_path: Some(socket_path),
                 network,
+                owner: Some(owner.clone()),
             })),
             "fake" => Arc::new(fake_runtime()),
             other => return Err(format!("Unknown box type '{other}'")),
@@ -349,16 +350,33 @@ async fn main() {
     }
 
     let store = open_store().await.unwrap_or_else(|e| fail(&e));
+    let owner = store
+        .box_owner()
+        .await
+        .unwrap_or_else(|e| fail(&e.to_string()));
     let core: Arc<Core> = Arc::new(create_core(CoreDeps {
         store,
         namespaces,
-        runtime_for: Some(runtimes()),
+        runtime_for: Some(runtimes(owner)),
         box_env,
         lost_after_ms: Some(env_num("WORKSPACES_LOST_AFTER_MS", 120_000.0) as i64),
         retention_ms: Some(env_num("WORKSPACES_RETENTION_MS", 30.0 * 86_400_000.0) as i64),
         observer: telemetry.observer(),
         ..Default::default()
     }));
+
+    let report = core
+        .reconcile(&Ctx::new("startup-reconcile"))
+        .await
+        .unwrap_or_else(|e| fail(&e.message));
+    log(
+        Level::Info,
+        "startup reconciliation complete",
+        Map::from_iter([
+            ("orphansRemoved".into(), report.orphans_removed.into()),
+            ("recordsFixed".into(), report.records_fixed.into()),
+        ]),
+    );
 
     let backfill = Ctx::new("backfill");
     // Counts messages stored before namespace totals existed; a no-op once done.

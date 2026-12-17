@@ -2570,6 +2570,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "ws-box",
+ "ws-core",
 ]
 
 [[package]]

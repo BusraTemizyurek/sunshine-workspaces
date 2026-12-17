@@ -2,6 +2,15 @@
 
 HTTP server for the Workspaces Service, binary `workspaces-server`. A thin axum layer around `ws-core`: routes, request validation, mapping core errors to problem+json. `src/main.rs` is the composition root: it reads config and wires dependencies. Request validation errors reproduce zod's output byte for byte (`zod.rs`), so the web UI and `packages/contract` see the same shapes.
 
+Before backfills, reaper/expiry loops or listeners, `main.rs` awaits
+`core.reconcile(ctx)` and logs structured `orphansRemoved` / `recordsFixed`
+counts. Runtime/store errors stop startup rather than mark boxes missing.
+Docker runtimes receive a stable ownership label from the state store; orphan
+cleanup is restricted to that owner and configured namespaces. Use a persistent
+store to preserve ownership across restarts: a fresh/in-memory store cannot
+safely claim an earlier store's orphan containers. No periodic reconciliation
+or new interval setting is added.
+
 Run with `pnpm server` (`cargo run -p ws-server --bin workspaces-server`). The release binary embeds the built web UI (`apps/web/dist/public`, via rust-embed), so it is a single-file distribution; build the web first (`pnpm -r build`). `pnpm build` produces a fully static `x86_64-unknown-linux-musl` binary (mimalloc allocator on musl, bundled SQLite, rustls); `images/server/Dockerfile` (`pnpm server:image`) ships it FROM scratch. CI (`.github/workflows/ci.yml`) cross-compiles it for `x86_64` and `aarch64` musl with `cargo zigbuild` and publishes the multi-arch image `ghcr.io/altinokdarici/workspaces-server` and release binaries; see "Self-hosting" in the root README.
 
 ## OpenAPI
