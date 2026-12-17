@@ -190,7 +190,7 @@ Without `github.app`, boxes use `COPILOT_GITHUB_TOKEN` for Copilot, `git` (https
 
 ### GitHub App tokens
 
-With `github.app`, boxes get a GitHub App installation token per message for Copilot, `git` and `gh`, instead of the shared `COPILOT_GITHUB_TOKEN` (which their agent host strips):
+With `github.app`, boxes get GitHub App credentials per message for `git`, `gh` and (unless `copilot: false`) Copilot in Copilot namespaces. The agent host strips the shared `COPILOT_GITHUB_TOKEN`, except in Copilot namespaces with `copilot: false`, where Copilot CLI keeps using it. Claude namespaces use the App token only for `git` and `gh`:
 
 ```json
 {
@@ -222,7 +222,7 @@ With `github.app`, boxes get a GitHub App installation token per message for Cop
 
 - `privateKey`: `{"env": "VAR"}` (literal `\n` become newlines) or `{"file": "path"}` to a PEM. Read once at startup; a missing key stops the server.
 - `installation`: `{"owner": "..."}` (organization, then user) or `{"id": 123}`.
-- `permissions`: the token's permissions. `organization_copilot_requests: read` is added when the namespace's agent is `copilot` (the default), so the app then needs that permission. Claude namespaces get the token for `git` and `gh` only.
+- `permissions`: the token's permissions. `organization_copilot_requests: read` is added when the namespace's agent is `copilot` (the default) and `copilot` is not `false`, so the app then needs that permission. Claude namespaces get the token for `git` and `gh` only.
 - `copilot` (default `true`): whether the app token also authenticates Copilot CLI. Set `false` for an app installed on a personal account.
 
 Only an app installed on an **organization** with the Copilot policy enabled can carry Copilot requests. On a personal account Copilot rejects the token ("Required policies have not been enabled by your administrator"). With `"copilot": false`, the token is minted without `organization_copilot_requests` and still used for `git` and `gh`, while Copilot CLI uses the server's `COPILOT_GITHUB_TOKEN`. Make that a fine-grained personal access token with only the **Copilot Requests** account permission, so it can't touch repositories.

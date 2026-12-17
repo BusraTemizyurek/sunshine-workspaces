@@ -19,7 +19,10 @@ export const Namespace = z.object({
     type: z.string(),
     image: z.string(),
   }),
-  /** Whether boxes authenticate Copilot with a GitHub App (the app's secrets are never sent). */
+  /**
+   * Whether boxes use GitHub App credentials for git, gh and (unless `copilot: false`) Copilot in Copilot namespaces.
+   * Claude namespaces use them only for git and gh; the app's secrets are never sent.
+   */
   githubApp: z.boolean(),
   /** Shell command run once in each new box, in the agent's working directory, before the first message. */
   init: z.string().optional(),

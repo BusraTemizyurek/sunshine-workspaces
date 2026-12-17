@@ -58,7 +58,9 @@ them. Who may call which namespace is not decided yet; [auth.md](auth.md) covers
   defaultTtl: string;        // ISO 8601 duration
   idleTimeout: string | null; // ISO 8601; a ready workspace idle this long is hibernated; null = never
   box: { type: string; image: string }; // non-secret summary of the box settings
-  githubApp: boolean;        // boxes use a GitHub App for Copilot (its secrets are never returned)
+  // GitHub App credentials for git, gh and (unless copilot: false) Copilot in Copilot namespaces.
+  // Claude namespaces use them only for git and gh; secrets are never returned.
+  githubApp: boolean;
   init?: string;             // shell command run once in each new box before the first turn
   workspaceCount: number;
 }

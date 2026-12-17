@@ -26,7 +26,7 @@ Namespaces are declared in the server's config file and are read-only over the A
 - the **agent** (`copilot` or `claude`),
 - `defaultTtl`, `idleTimeout` and `labels`,
 - an optional `init` command run once in each new box,
-- optional GitHub App credentials for Copilot.
+- optional GitHub App credentials for `git`, `gh` and (unless `copilot: false`) Copilot in Copilot namespaces.
 
 Keys are unique within a namespace. Without a config file the server runs one `default` namespace. See [Configuration](configuration.md#namespace-config-file).
 
@@ -110,4 +110,4 @@ A namespace can set `init`, a shell command the agent host runs once in each new
 
 ## GitHub App tokens
 
-Instead of one shared `COPILOT_GITHUB_TOKEN`, a namespace can configure `github.app`. Before each turn the box fetches a short-lived installation token for that message; Copilot, `git` and `gh` use it, and it is revoked when the message finishes. See [Configuration](configuration.md#github-app-tokens).
+A namespace can configure `github.app` for GitHub App credentials for `git`, `gh` and (unless `copilot: false`) Copilot in Copilot namespaces. Before each turn the box fetches a short-lived installation token for that message, and it is revoked when the message finishes. With `copilot: false`, Copilot CLI keeps using the shared `COPILOT_GITHUB_TOKEN`; Claude namespaces use the App token only for `git` and `gh`. See [Configuration](configuration.md#github-app-tokens).
