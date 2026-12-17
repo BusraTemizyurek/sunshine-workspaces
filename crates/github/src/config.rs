@@ -8,8 +8,10 @@ use crate::{Error, Result};
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub app: App,
+    /// Deprecated and ignored: every routed event starts its workspace.
     #[serde(default)]
-    pub start: Start,
+    #[serde(rename = "start")]
+    _start: Option<serde::de::IgnoredAny>,
     /// Workspace instructions for repos without their own; defaults to [`DEFAULT_INSTRUCTIONS`].
     #[serde(default)]
     pub instructions: Option<String>,
@@ -41,47 +43,17 @@ impl Secret {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Start {
-    pub label: String,
-    pub mention: bool,
-}
-
-impl Default for Start {
-    fn default() -> Self {
-        Self {
-            label: "agent".into(),
-            mention: true,
-        }
-    }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartOverride {
-    label: Option<String>,
-    mention: Option<bool>,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Repo {
     pub repo: String,
     pub namespace: String,
+    /// Deprecated and ignored.
     #[serde(default)]
-    start: StartOverride,
+    #[serde(rename = "start")]
+    _start: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     instructions: Option<String>,
-}
-
-impl Repo {
-    pub fn start(&self, global: &Start) -> Start {
-        Start {
-            label: self.start.label.clone().unwrap_or(global.label.clone()),
-            mention: self.start.mention.unwrap_or(global.mention),
-        }
-    }
 }
 
 impl Repo {
@@ -116,10 +88,8 @@ impl Config {
                 "app requires a positive id and valid slug".into(),
             ));
         }
-        if config.start.label.trim().is_empty() || config.repos.is_empty() {
-            return Err(Error::Config(
-                "start label and repos must not be empty".into(),
-            ));
+        if config.repos.is_empty() {
+            return Err(Error::Config("repos must not be empty".into()));
         }
         let too_long = |i: &Option<String>| {
             i.as_deref()
@@ -147,10 +117,9 @@ impl Config {
                 || !ns
                     .iter()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-                || repo.start(&config.start).label.trim().is_empty()
             {
                 return Err(Error::Config(format!(
-                    "invalid namespace or start label for {}",
+                    "invalid namespace for {}",
                     repo.repo
                 )));
             }

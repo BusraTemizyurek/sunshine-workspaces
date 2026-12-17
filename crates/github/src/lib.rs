@@ -127,6 +127,14 @@ impl Integration {
         let Some(repo) = self.config.repo(name) else {
             return Ok(());
         };
+        let bot = format!("{}[bot]", self.config.app.slug);
+        if payload
+            .pointer("/sender/login")
+            .and_then(Value::as_str)
+            .is_some_and(|login| login.eq_ignore_ascii_case(&bot))
+        {
+            return Ok(());
+        }
         let routes = routing::routes(self, repo, event, payload).await?;
         if routes.is_empty() {
             return Ok(());

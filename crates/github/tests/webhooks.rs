@@ -46,12 +46,10 @@ fn raw_config() -> Value {
 #[test]
 fn configuration_defaults_partial_overrides_and_validation() {
     let mut raw = raw_config();
+    // Deprecated start settings are accepted and ignored.
     raw["start"] = json!({"mention": false, "label": "work"});
     raw["repos"][0]["start"] = json!({"label": "ai"});
-    let cfg = config(raw.clone());
-    let repo = cfg.repo("ACME/APP").unwrap();
-    assert_eq!(repo.start(&cfg.start).label, "ai");
-    assert!(!repo.start(&cfg.start).mention);
+    assert!(config(raw.clone()).repo("ACME/APP").is_some());
     raw["instructions"] = json!("global");
     raw["repos"][0]["instructions"] = json!("mine");
     let cfg = config(raw.clone());
@@ -70,8 +68,6 @@ fn configuration_defaults_partial_overrides_and_validation() {
         repo.instructions(cfg.instructions.as_deref()),
         "Use the playbook skill."
     );
-    assert_eq!(cfg.start.label, "agent");
-    assert!(cfg.start.mention);
     assert!(cfg
         .app
         .private_key
@@ -92,7 +88,6 @@ fn configuration_defaults_partial_overrides_and_validation() {
         ("/app/slug", json!("bad slug")),
         ("/repos/0/repo", json!("../bad")),
         ("/repos/0/namespace", json!("UPPER")),
-        ("/repos/0/start/label", json!(" ")),
         ("/instructions", json!("x".repeat(100_001))),
     ] {
         let mut invalid = raw.clone();
@@ -251,7 +246,7 @@ fn issue(action: &str) -> Value {
 }
 
 fn pr(action: &str, branch: &str, merged: bool) -> Value {
-    json!({"action":action,"repository":{"full_name":"acme/app"},"pull_request":{"head":{"ref":branch},"merged":merged}})
+    json!({"action":action,"repository":{"full_name":"acme/app"},"pull_request":{"number":5,"head":{"ref":branch},"merged":merged}})
 }
 
 fn workspaces_success(call: &Call) -> (StatusCode, Value) {
@@ -263,7 +258,7 @@ fn workspaces_success(call: &Call) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
-async fn start_label_and_mentions_forward_payload_and_delivery_id() {
+async fn every_issue_event_starts_and_forwards_payload_and_delivery_id() {
     let (api, state) = upstream(workspaces_success).await;
     let adapter = integration(&api.url, config(raw_config()));
     adapter
@@ -271,13 +266,12 @@ async fn start_label_and_mentions_forward_payload_and_delivery_id() {
         .await
         .unwrap();
     let mut comment = issue("created");
-    comment["comment"] = json!({"body":"Please @TEST-agent, fix this."});
+    comment["comment"] = json!({"body":"Please fix this."});
     adapter
         .deliver("issue_comment", "delivery-2", &comment)
         .await
         .unwrap();
-    let mut opened = issue("opened");
-    opened["issue"]["body"] = json!("@test-agent help");
+    let opened = issue("opened");
     adapter
         .deliver("issues", "delivery-3", &opened)
         .await
@@ -307,65 +301,46 @@ async fn start_label_and_mentions_forward_payload_and_delivery_id() {
 }
 
 #[tokio::test]
-async fn filtering_and_complete_mention_boundaries() {
+async fn unsupported_unknown_repo_and_own_bot_events_are_ignored() {
     let (api, state) = upstream(workspaces_success).await;
     let adapter = integration(&api.url, config(raw_config()));
+    let mut unknown_repo = issue("labeled");
+    unknown_repo["repository"]["full_name"] = json!("other/repo");
+    let mut own = issue("created");
+    own["sender"] = json!({"login":"Test-Agent[bot]"});
     for (event, payload) in [
         ("issues", issue("unlabeled")),
         ("issues", issue("edited")),
-        ("pull_request", pr("opened", "main", false)),
         ("pull_request", pr("edited", "ws/mcp/task", false)),
         (
             "workflow_run",
             json!({"action":"completed","repository":{"full_name":"acme/app"},"workflow_run":{"conclusion":"success"}}),
         ),
-        (
-            "workflow_run",
-            json!({"action":"completed","repository":{"full_name":"acme/app"},"workflow_run":{"conclusion":"cancelled"}}),
-        ),
+        ("issues", unknown_repo),
+        ("issue_comment", own),
     ] {
         adapter.deliver(event, "ignored", &payload).await.unwrap();
-    }
-    let mut wrong_label = issue("labeled");
-    wrong_label["label"]["name"] = json!("other");
-    adapter
-        .deliver("issues", "ignored", &wrong_label)
-        .await
-        .unwrap();
-    let mut unknown_repo = issue("labeled");
-    unknown_repo["repository"]["full_name"] = json!("other/repo");
-    adapter
-        .deliver("issues", "ignored", &unknown_repo)
-        .await
-        .unwrap();
-    for body in [
-        "@test-agent-extra",
-        "email@test-agent",
-        "@@test-agent",
-        "@test-agent_foo",
-    ] {
-        let mut opened = issue("opened");
-        opened["issue"]["body"] = json!(body);
-        adapter.deliver("issues", "ignored", &opened).await.unwrap();
     }
     assert!(state.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn ordinary_comments_drop_missing_and_disabled_mentions_do_not_start() {
-    let (api, state) = upstream(|_| (StatusCode::NOT_FOUND, json!({}))).await;
-    let mut cfg = raw_config();
-    cfg["repos"][0]["start"] = json!({"mention":false});
-    let adapter = integration(&api.url, config(cfg));
-    let mut comment = issue("created");
-    comment["comment"] = json!({"body":"@test-agent help"});
-    adapter
-        .deliver("issue_comment", "id", &comment)
-        .await
-        .unwrap();
+async fn non_workspace_prs_get_their_own_workspace_terminated_on_close() {
+    let (api, state) = upstream(workspaces_success).await;
+    let adapter = integration(&api.url, config(raw_config()));
+    for (action, merged) in [("opened", false), ("closed", false), ("closed", true)] {
+        adapter
+            .deliver("pull_request", "id", &pr(action, "feature", merged))
+            .await
+            .unwrap();
+    }
     let calls = state.calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert!(calls[0].path.ends_with("/messages"));
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].method, Method::POST);
+    assert!(calls[0].path.ends_with("/gh:acme%2Fapp:pr:5"));
+    assert!(calls[2..]
+        .iter()
+        .all(|c| c.method == Method::DELETE && c.path.ends_with("/gh:acme%2Fapp:pr:5")));
 }
 
 #[tokio::test]
@@ -538,7 +513,10 @@ async fn workflow_failures_route_all_prs_deduplicate_workspaces_and_resolve_miss
             .iter()
             .filter(|c| c.path.ends_with("/messages"))
             .collect();
-        assert_eq!(messages.len(), 2);
+        assert_eq!(messages.len(), 3);
+        assert!(messages
+            .iter()
+            .any(|c| c.path.contains("gh:acme%2Fapp:pr:10")));
         assert!(messages
             .iter()
             .any(|c| c.path.contains("gh:acme%2Fapp:issue:42")));
@@ -571,20 +549,21 @@ async fn failed_github_lookups_are_not_acknowledged_or_forwarded() {
 }
 
 #[tokio::test]
-async fn non_workspace_pr_comments_do_not_start_even_on_a_mention() {
+async fn non_workspace_pr_comments_start_the_pr_workspace() {
     let (api, state) = upstream(github_success).await;
     let adapter = integration(&api.url, config(raw_config()));
     let mut comment = issue("created");
     comment["issue"]["number"] = json!(10);
     comment["issue"]["pull_request"] = json!({});
-    comment["comment"] = json!({"body":"@test-agent help"});
     adapter
         .deliver("issue_comment", "id", &comment)
         .await
         .unwrap();
     let calls = state.calls.lock().unwrap();
-    assert_eq!(calls.len(), 3);
-    assert!(calls.iter().all(|c| !c.path.starts_with("/api/v1/")));
+    assert_eq!(calls.len(), 5);
+    assert_eq!(calls[3].method, Method::POST);
+    assert!(calls[3].path.ends_with("/gh:acme%2Fapp:pr:10"));
+    assert!(calls[4].path.ends_with("/gh:acme%2Fapp:pr:10/messages"));
 }
 
 #[tokio::test]

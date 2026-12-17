@@ -33,31 +33,25 @@ pub fn branch_key(branch: &str) -> Option<String> {
     (key.len() <= 256).then_some(key)
 }
 
-fn mention(body: &str, slug: &str) -> bool {
-    let body = body.to_ascii_lowercase();
-    let target = format!("@{}", slug.to_ascii_lowercase());
-    body.match_indices(&target).any(|(start, _)| {
-        let username = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
-        (start == 0 || !username(body.as_bytes()[start - 1]) && body.as_bytes()[start - 1] != b'@')
-            && body
-                .as_bytes()
-                .get(start + target.len())
-                .is_none_or(|b| !username(*b))
-    })
-}
-
 pub(crate) struct Route {
     pub key: String,
     pub start: bool,
     pub terminate: bool,
 }
 
-fn pr_route(head: &str, terminate: bool) -> Option<Route> {
-    branch_key(head).map(|key| Route {
-        key,
+/// A `ws/` head routes to its branch's workspace; any other PR gets its own.
+fn pr_key(repo: &Repo, n: u64, head: &str) -> String {
+    branch_key(head).unwrap_or_else(|| format!("gh:{}:pr:{n}", repo.repo))
+}
+
+fn pr_route(repo: &Repo, n: u64, head: &str, closed: bool, merged: bool) -> Route {
+    let own = branch_key(head).is_none();
+    Route {
+        key: pr_key(repo, n, head),
         start: true,
-        terminate,
-    })
+        // A ws/ branch belongs to an issue workspace that may open another PR.
+        terminate: merged || (closed && own),
+    }
 }
 
 fn number(payload: &Value, pointer: &str) -> Result<u64> {
@@ -75,52 +69,35 @@ pub(crate) async fn routes(
     payload: &Value,
 ) -> Result<Vec<Route>> {
     let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
-    let start = repo.start(&integration.config.start);
-    let is_mention = |pointer: &str| {
-        start.mention
-            && payload
-                .pointer(pointer)
-                .and_then(Value::as_str)
-                .is_some_and(|body| mention(body, &integration.config.app.slug))
-    };
     match (event, action) {
         ("issues", "labeled" | "opened" | "closed") | ("issue_comment", "created") => {
+            let n = number(payload, "/issue/number")?;
             if event == "issue_comment" && payload.pointer("/issue/pull_request").is_some() {
-                let n = number(payload, "/issue/number")?;
                 let token = integration.github.token(&repo.repo).await?;
                 let head = integration.github.head_ref(&repo.repo, n, &token).await?;
-                return Ok(pr_route(&head, false).into_iter().collect());
+                return Ok(vec![pr_route(repo, n, &head, false, false)]);
             }
-            let start = (event == "issues"
-                && action == "labeled"
-                && payload.pointer("/label/name").and_then(Value::as_str)
-                    == Some(start.label.as_str()))
-                || (event == "issues" && action == "opened" && is_mention("/issue/body"))
-                || (event == "issue_comment" && is_mention("/comment/body"));
-            if event == "issues" && action != "closed" && !start {
-                return Ok(Vec::new());
-            }
-            let n = number(payload, "/issue/number")?;
             Ok(vec![Route {
                 key: format!("gh:{}:issue:{n}", repo.repo),
-                start,
+                start: true,
                 terminate: event == "issues" && action == "closed",
             }])
         }
         ("pull_request", "opened" | "synchronize" | "closed")
         | ("pull_request_review", "submitted")
         | ("pull_request_review_comment", "created") => {
+            let n = number(payload, "/pull_request/number")?;
             let head = payload
                 .pointer("/pull_request/head/ref")
                 .and_then(Value::as_str)
                 .ok_or(Error::Invalid("missing PR head ref"))?;
-            let terminate = event == "pull_request"
-                && action == "closed"
+            let closed = event == "pull_request" && action == "closed";
+            let merged = closed
                 && payload
                     .pointer("/pull_request/merged")
                     .and_then(Value::as_bool)
                     == Some(true);
-            Ok(pr_route(head, terminate).into_iter().collect())
+            Ok(vec![pr_route(repo, n, head, closed, merged)])
         }
         ("workflow_run", "completed")
             if payload
@@ -150,9 +127,7 @@ pub(crate) async fn routes(
             let mut keys = BTreeSet::new();
             for n in numbers.into_iter().collect::<BTreeSet<_>>() {
                 let head = integration.github.head_ref(&repo.repo, n, &token).await?;
-                if let Some(key) = branch_key(&head) {
-                    keys.insert(key);
-                }
+                keys.insert(pr_key(repo, n, &head));
             }
             Ok(keys
                 .into_iter()

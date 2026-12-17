@@ -42,27 +42,27 @@ Use HTTPS outside local development; terminate webhook TLS at trusted ingress.
 
 Config is validated before listening: positive app ID, nonempty slug and
 secrets, RSA signing key, valid `owner/repo`, unique repo mappings, valid
-namespace names, and nonempty start labels. Unknown fields are rejected.
-`start` defaults to `{"label":"agent","mention":true}`; each repo's partial
-`start` override inherits global values. `instructions` (global, or per repo
+and valid namespace names. Unknown fields are rejected, except the deprecated
+`start` (global or per repo), which is accepted and ignored. `instructions` (global, or per repo
 overriding it; default `"Use the playbook skill."`, at most 100,000 characters)
-is sent as the workspace's `instructions` when a start creates it. Repository matching is case-insensitive.
-Mention matching is case-insensitive and requires a complete `@<app-slug>` token,
-not the prefix of another username.
+is sent as the workspace's `instructions` when an event creates it. Repository
+matching is case-insensitive.
 
 ## Routing and delivery
 
-Issue `labeled` starts only for the added start label. An `issues.opened` body
-or `issue_comment.created` mentioning the app also starts the issue workspace
-`gh:<owner/repo>:issue:<number>`. Other issue comments are delivered only to
-existing workspaces; other issue actions and label removal are ignored.
+Every routed event creates its workspace if missing, then delivers. Events
+sent by the App itself (`sender.login` is `<app-slug>[bot]`) are ignored to
+avoid loops.
 
-PR opened/synchronize/closed, review submitted, review comment created and PR
-comments route only when the **head** ref starts `ws/`. Branches encode fixed
-source segments: `ws/gh/owner/repo/issue/42[/suffix]`,
-`ws/jira/PROJ-123[/suffix]`, `ws/mcp/id[/suffix]`. Suffixes are stripped.
-The webhook repository selects the namespace even for a Jira/MCP key.
-Any forwarded `ws/` PR event creates the workspace if missing, then delivers.
+Issue `opened`/`labeled`/`closed` and issue comments route to
+`gh:<owner/repo>:issue:<number>`. Other issue actions are ignored.
+
+PR opened/synchronize/closed, review submitted, review comment created, PR
+comments and failed workflow runs route by the PR's **head** ref. A `ws/` head
+routes to the workspace it encodes: `ws/gh/owner/repo/issue/42[/suffix]`,
+`ws/jira/PROJ-123[/suffix]`, `ws/mcp/id[/suffix]` (suffixes are stripped; the
+webhook repository selects the namespace even for a Jira/MCP key). Any other
+head routes to the PR's own workspace `gh:<owner/repo>:pr:<number>`.
 PR comments fetch the head ref with an App JWT → repo installation lookup →
 installation token → pull request lookup (tokens are short-lived, not persisted).
 
@@ -72,10 +72,11 @@ fork workflows), the adapter queries the run's head SHA's associated PRs, with
 pagination. It never routes by `head_branch` alone, which can be ambiguous.
 Multiple PRs for the same workspace are deduplicated.
 
-`issues.closed` and merged `pull_request.closed` terminate via DELETE; missing
+`issues.closed`, merged `pull_request.closed`, and any closed PR on its own
+`pr:` workspace terminate via DELETE; they never create a workspace, and missing
 workspaces are dropped. Merged PRs are terminated rather than enqueuing a turn
-that would immediately be cancelled. Unmerged closed PRs are ordinary forwarded
-events. Other terminating/terminated workspace message conflicts are dropped.
+that would immediately be cancelled. Unmerged closed `ws/` PRs are ordinary
+forwarded events (the issue workspace may open another PR). Other terminating/terminated workspace message conflicts are dropped.
 The GitHub delivery ID is the message `idempotencyKey`; original JSON, event
 type and action are in message text. Redelivery safety is the service's durable
 per-workspace deduplication, not local adapter state.

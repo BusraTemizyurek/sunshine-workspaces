@@ -36,15 +36,16 @@ webhook → integration (verify signature, filter, compute key)
         → Workspaces API by (namespace, key)
 ```
 
-| Workspace | Start event or `ws/*` PR | Other event |
+| Workspace | Routed event | Terminating event |
 | --- | --- | --- |
 | missing | create, then message | drop |
-| terminated | drop (`409`) | drop (`409`) |
-| exists | message | message |
+| terminated | drop (`409`) | drop |
+| exists | message | terminate |
 
-A `ws/*` head ref is itself a start criterion: any forwarded event on such a
-PR creates the workspace if missing (key from the branch), then delivers the
-event. PRs without `ws/` are ignored (slice 1).
+Every routed GitHub event creates the workspace if missing, then delivers. A
+`ws/*` head ref routes PR events to the workspace the branch encodes; any other
+PR gets its own workspace `gh:<owner/repo>:pr:<number>`. Events sent by the
+App's own bot are ignored.
 
 A message is queued; Workspaces resumes the box if needed and runs the turn.
 The webhook delivery id is the message `idempotencyKey`, so redeliveries are
@@ -52,8 +53,7 @@ no-ops.
 
 ## Starting
 
-- **GitHub**: apps can't be assignees, so a work item starts when the start
-  label (default `agent`) is added, or on an `@<app-slug>` mention.
+- **GitHub**: every routed issue or PR event starts its workspace.
 - **Jira**: assigned to the integration user, or the start label.
 - **MCP**: every call creates.
 
@@ -64,14 +64,15 @@ Hard-coded per integration, not configurable.
 - **GitHub**: `issue_comment.created`; `pull_request` `opened`,
   `synchronize`, `closed`; `pull_request_review.submitted`;
   `pull_request_review_comment.created`; `workflow_run.completed` (failures
-  only). `issues.closed` or a merged PR terminates the workspace.
+  only); `issues` `opened`, `labeled`, `closed`. `issues.closed`, a merged PR,
+  or closing a PR on its own `pr:` workspace terminates the workspace.
 - **Jira**: `issue.created`, `comment.created`, `issue.updated`.
 
 ## Ending
 
-A workspace ends (terminate) only on issue closed, PR merged, or a manual
-terminate. Removing the start label or unassigning is ignored: a `ws/*` PR
-event would start it again anyway. To stop, close the item, terminate the
+A workspace ends (terminate) only on issue closed, PR merged (or closed, for a
+`pr:` workspace), or a manual terminate. Unassigning is ignored: a later event
+would start it again anyway. To stop, close the item, terminate the
 workspace, or tell the agent.
 
 ## Reporting back
@@ -96,11 +97,10 @@ Secrets are env references.
   "app": { "id": 123456, "slug": "acme-agent",
     "privateKey": { "env": "GH_APP_PRIVATE_KEY" },
     "webhookSecret": { "env": "GH_WEBHOOK_SECRET" } },
-  "start": { "label": "agent", "mention": true },
   "instructions": "Use the playbook skill.",
   "repos": [
     { "repo": "acme/app", "namespace": "acme-app" },
-    { "repo": "acme/api", "namespace": "acme-api", "start": { "label": "ai" },
+    { "repo": "acme/api", "namespace": "acme-api",
       "instructions": "Use the api-work skill." }
   ]
 }
@@ -118,6 +118,6 @@ Secrets are env references.
 }
 ```
 
-A repo or project entry can override `start` and `instructions`. `instructions`
+A repo or project entry can override `instructions` (and, for Jira, `start`). `instructions`
 (default `"Use the playbook skill."`) is sent as the workspace's
 `instructions` when the integration creates it.
