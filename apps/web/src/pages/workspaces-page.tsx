@@ -26,6 +26,7 @@ type ListState = {
   items: WorkspaceSummary[];
   nextCursor?: string | undefined;
   loaded: boolean;
+  loadingMore?: boolean;
   error?:
     | {
         status: number;
@@ -45,15 +46,29 @@ export const WorkspacesPage = ({ ns, url }: { ns: string; url: URL }) => {
     loaded: false,
   });
   const seq = useRef(0);
+  const pagination = useRef({
+    expanded: false,
+    loading: false,
+  });
 
   const load = useCallback(
-    async (background: boolean) => {
+    async (mode: "initial" | "refresh" | "poll") => {
+      if (mode === "poll" && (pagination.current.expanded || pagination.current.loading)) {
+        return;
+      }
       const mine = ++seq.current;
-      if (!background) {
+      pagination.current.loading = false;
+      if (mode === "initial") {
+        pagination.current.expanded = false;
         setList({
           items: [],
           loaded: false,
         });
+      } else if (mode === "refresh") {
+        setList((prev) => ({
+          ...prev,
+          loadingMore: false,
+        }));
       }
       try {
         const res = await api.listWorkspaces(ns, {
@@ -61,6 +76,7 @@ export const WorkspacesPage = ({ ns, url }: { ns: string; url: URL }) => {
           state,
         });
         if (mine === seq.current) {
+          pagination.current.expanded = false;
           setList({
             items: res.items,
             nextCursor: res.nextCursor,
@@ -94,7 +110,7 @@ export const WorkspacesPage = ({ ns, url }: { ns: string; url: URL }) => {
   );
 
   useEffect(() => {
-    void load(false);
+    void load("initial");
     return () => {
       seq.current++;
     };
@@ -102,22 +118,22 @@ export const WorkspacesPage = ({ ns, url }: { ns: string; url: URL }) => {
     load,
   ]);
 
-  // Poll: fast while anything is in flight, paused while the tab is hidden.
+  // First-page polling would discard appended rows, so pause it during pagination.
   useEffect(() => {
-    if (!list.loaded) {
+    if (!list.loaded || pagination.current.expanded || pagination.current.loading) {
       return;
     }
     const timer = setTimeout(
       () => {
         if (!document.hidden) {
-          void load(true);
+          void load("poll");
         }
       },
       pollDelay(list.items.map((w) => w.state)),
     );
     const onVisible = () => {
       if (!document.hidden) {
-        void load(true);
+        void load("poll");
       }
     };
     document.addEventListener("visibilitychange", onVisible);
@@ -148,15 +164,26 @@ export const WorkspacesPage = ({ ns, url }: { ns: string; url: URL }) => {
   ]);
 
   const loadMore = async () => {
-    if (!list.nextCursor) {
+    if (!list.nextCursor || pagination.current.loading) {
       return;
     }
+    const mine = ++seq.current;
+    pagination.current.loading = true;
+    setList((prev) => ({
+      ...prev,
+      loadingMore: true,
+    }));
     try {
       const res = await api.listWorkspaces(ns, {
         q,
         state,
         cursor: list.nextCursor,
       });
+      if (mine !== seq.current) {
+        return;
+      }
+      pagination.current.expanded = true;
+      pagination.current.loading = false;
       setList((prev) => ({
         ...prev,
         items: [
@@ -164,11 +191,17 @@ export const WorkspacesPage = ({ ns, url }: { ns: string; url: URL }) => {
           ...res.items,
         ],
         nextCursor: res.nextCursor,
+        loadingMore: false,
         refreshError: undefined,
       }));
     } catch (e) {
+      if (mine !== seq.current) {
+        return;
+      }
+      pagination.current.loading = false;
       setList((prev) => ({
         ...prev,
+        loadingMore: false,
         refreshError: errorText(e),
       }));
     }
@@ -203,8 +236,8 @@ export const WorkspacesPage = ({ ns, url }: { ns: string; url: URL }) => {
       )}
       {list.nextCursor ? (
         <div className="more">
-          <button type="button" className="btn" onClick={loadMore}>
-            Load more
+          <button type="button" className="btn" disabled={list.loadingMore} onClick={loadMore}>
+            {list.loadingMore ? "Loading…" : "Load more"}
           </button>
         </div>
       ) : null}
@@ -255,7 +288,7 @@ export const WorkspacesPage = ({ ns, url }: { ns: string; url: URL }) => {
             className="btn-icon round refresh"
             aria-label="Refresh"
             title="Refresh"
-            onClick={() => void load(true)}
+            onClick={() => void load("refresh")}
           >
             <Icon name="refresh" size={16} />
           </button>

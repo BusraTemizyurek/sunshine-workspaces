@@ -11,6 +11,11 @@ Pages: workspace list (search, state filter, create, polling) and workspace deta
 
 Clearing the TTL field when editing a workspace leaves its existing TTL unchanged.
 
+The workspace list polls only its first page. Loading more pauses automatic refresh
+(including refresh on tab visibility) so appended rows stay visible. Manual Refresh
+or changing the namespace, search, or state filter returns to the first page and
+resumes polling.
+
 Hibernate is shown only for a ready workspace after its inbox has loaded, with no queued or running messages, send in progress, or pending/running init. Conversation polling checks the whole inbox independently of the newest message's status; workspace polling follows active init until it finishes. The server remains authoritative if activity races a click.
 
 ## Structure
