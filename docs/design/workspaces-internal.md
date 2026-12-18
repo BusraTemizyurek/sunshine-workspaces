@@ -516,7 +516,7 @@ once at startup; the server refuses to start on any error.
 
 - `box.type` selects a box package; the rest of `box` is that package's
   settings, validated by the schema it exports (`docker`: `image`, optional
-  `socketPath`; `fake`: optional `image`). There are no separate provider or
+  `socketPath`, `network`; `fake`: optional `image`). There are no separate provider or
   image sections.
 - `defaultTtl` (ISO 8601 or shorthand like `7d`, `12h`; default `P14D`) applies
   when a workspace is created without a `ttl`.
