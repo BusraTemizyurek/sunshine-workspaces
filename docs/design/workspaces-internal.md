@@ -84,8 +84,7 @@ type Ctx = {
 };
 ```
 
-There is no auth for now. When auth is added, a `principal` field joins
-`ctx` and the core function signatures don't change.
+Caller authentication is configured with `WORKSPACES_AUTH`; see [Auth](auth.md).
 
 ## Composition
 
@@ -536,5 +535,6 @@ once at startup; the server refuses to start on any error.
 - Port, host, store and web root are environment variables; see
   `crates/server/README.md`.
 
-Auth is left out for now. With no auth, the default host `127.0.0.1` keeps the
-service local to the machine.
+Set `WORKSPACES_AUTH=oidc` to enable caller authentication; see [Auth](auth.md).
+The default `WORKSPACES_AUTH=none` disables authentication; the default host
+`127.0.0.1` keeps the service local to the machine.
