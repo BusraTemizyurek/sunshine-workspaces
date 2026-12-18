@@ -24,11 +24,8 @@ Run with `pnpm server` (`cargo run -p ws-server --bin workspaces-server`). The r
   - `oidc`: every `/api/v1` route except `openapi.json` and `docs` needs `Authorization: Bearer <jwt>` from `WORKSPACES_OIDC_ISSUER` (must equal the tokens' `iss`, e.g. `https://login.microsoftonline.com/<tenant>/v2.0`), with an `aud` in `WORKSPACES_OIDC_AUDIENCE` (comma-separated). Keys come from the issuer's `/.well-known/openid-configuration` `jwks_uri`, fetched on first use, cached, and refetched on an unknown `kid` (at most every 30s). RS/PS 256-512 and ES256 signatures; `exp`/`nbf` get 60s leeway. Failures are `401` problem+json with `WWW-Authenticate: Bearer`. The caller (`sub`, `oid`, `name`) goes into `Ctx` for audit only. `/internal` keeps box tokens; health and the web UI assets stay public. Without web sign-in (below) the web UI can't call the API in this mode.
   - Web UI sign-in (on when `WORKSPACES_OIDC_CLIENT_ID` is set): authorization code + PKCE (`S256`) with `state` and `nonce`. `GET /auth/login?returnTo=/path` redirects to the issuer's `authorization_endpoint`; `GET /auth/callback` redeems the code at the `token_endpoint` (with `WORKSPACES_OIDC_CLIENT_SECRET` when set; omit it for public clients), validates the ID token (`aud` = client id, `nonce`), and sets the `ws_session` cookie; `GET /auth/logout` clears it and goes to the issuer's `end_session_endpoint` if it has one. The redirect URI is `WORKSPACES_PUBLIC_URL` (browser-facing URL, default `http://localhost:<port>`) + `/auth/callback`. Scopes are `openid profile email` plus `WORKSPACES_OIDC_SCOPES`. The session cookie is HMAC-signed (not encrypted) with `WORKSPACES_SESSION_KEY` (any long random string; without it a random key is used and sign-ins end on restart and don't work across replicas), lasts 12 hours, and is `HttpOnly; SameSite=Lax`, plus `Secure` when the public URL is https. The API accepts a bearer token or the session cookie; cookie-authenticated non-GET requests need an `X-Requested-With` header (the web UI sends it), which cross-site forms can't set. `GET /api/v1/me` returns `{ "user": { sub, oid?, name? } }` (`user: null` with auth `none`).
   - Entra ID: register an app (Microsoft Entra admin center → App registrations → New registration). Add a **Web** platform redirect URI `<WORKSPACES_PUBLIC_URL>/auth/callback` and (optional) front-channel logout URL `<WORKSPACES_PUBLIC_URL>/`. Under Certificates & secrets create a client secret → `WORKSPACES_OIDC_CLIENT_SECRET`. Set `WORKSPACES_OIDC_CLIENT_ID` to the Application (client) ID, `WORKSPACES_OIDC_ISSUER` to `https://login.microsoftonline.com/<tenant id>/v2.0`, and `WORKSPACES_OIDC_AUDIENCE` to the API audience your bearer callers use (e.g. the same client ID or `api://<client id>`; set "Expose an API" and `accessTokenAcceptedVersion: 2` in the manifest so access tokens carry the v2 issuer). To limit who can sign in, turn on "Assignment required" on the enterprise app and assign users or groups.
-- `WORKSPACES_CONFIG` (`./workspaces.config.json`): namespaces file, see below.
+- `WORKSPACES_CONFIG` (`./workspaces.config.json`; `/data/workspaces.config.json` in the server image): storage and namespaces file, see below.
 - `WORKSPACES_BOX`: only used when there is no config file: `docker` (default) or `fake` (in-memory, no Docker needed) for the fallback `default` namespace.
-- `WORKSPACES_STORE`: `sqlite` (default), `memory` (lost on restart) or `azure`. Picks both the state backend and the transcript (session log) store.
-- With `azure` (`ws-store-azure`): `WORKSPACES_AZURE_STORAGE_ACCOUNT_URL` (blob endpoint, e.g. `https://<account>.blob.core.windows.net`; the table endpoint is derived, or set `WORKSPACES_AZURE_TABLE_URL`) with Entra ID credentials (managed identity, `WORKSPACES_AZURE_CLIENT_ID` for a user-assigned one, else the `AZURE_*` env vars or `az login`), or `WORKSPACES_AZURE_STORAGE_CONNECTION_STRING` (shared key; `UseDevelopmentStorage=true` for Azurite). `WORKSPACES_AZURE_TABLE` (`workspaces`) and `WORKSPACES_AZURE_CONTAINER` (`transcripts`) are created if missing. The identity needs Storage Table Data Contributor and Storage Blob Data Contributor.
-- `WORKSPACES_DB_PATH` (`./data/workspaces.db`): SQLite file; its directory is created if missing. Session logs go to `transcripts/` next to it (in memory when the path is `:memory:`). Before serving, the server moves session logs stored in SQLite by older versions into those files once.
 - `WORKSPACES_INTERNAL_URL` (`http://host.docker.internal:<internal port>`): the service URL as boxes reach it, passed to each box as `WORKSPACES_URL`.
 - `WORKSPACES_INTERNAL_HOST`, `WORKSPACES_INTERNAL_PORT` (port + 1): when the host is set, the internal (agent host) API gets its own listener there, e.g. the docker0 address. Otherwise it shares the public listener.
 - `COPILOT_GITHUB_TOKEN`, `WORKSPACES_AGENT_CMD`: passed through to every box when set. Namespaces with `github.app` use per-message GitHub App credentials for `git`, `gh` and (unless `copilot: false`) Copilot in Copilot namespaces. Their agent host strips `COPILOT_GITHUB_TOKEN`, except in Copilot namespaces with `copilot: false`, where Copilot CLI keeps it (`git` and `gh` still use the app token). Claude namespaces use the App token only for `git` and `gh`.
@@ -39,6 +36,43 @@ Run with `pnpm server` (`cargo run -p ws-server --bin workspaces-server`). The r
 - `WORKSPACES_LOST_AFTER_MS` (120000): a running message with no heartbeat for this long is failed as lost.
 - `OTEL_EXPORTER_OTLP_ENDPOINT`: OTLP/HTTP endpoint (e.g. `http://localhost:4318`). When set, traces and metrics are exported there (see `docs/design/telemetry.md`); otherwise OpenTelemetry is off. `OTEL_SERVICE_NAME` (`workspaces`).
 - `WORKSPACES_WEB_ROOT`: when set, the web UI is served from this directory instead of the embedded copy, at `/`. Paths outside `/api` that match no file fall back to `index.html` for client routing.
+
+## Storage config
+
+The optional top-level `storage` selects both state and session-log storage.
+Each backend crate owns its settings parser; unknown fields and invalid settings
+stop startup. Without `storage` (or without a config file), SQLite uses
+`./data/workspaces.db`. Relative paths are relative to the process working directory
+(`/` in the server image, so the default remains `/data/workspaces.db`).
+
+```json
+{ "storage": { "type": "sqlite", "path": "./data/workspaces.db" }, "namespaces": { "...": {} } }
+```
+
+- `sqlite` (`ws-store-sqlite`): optional `path`, default above. The parent
+  directory is created. Session logs use `transcripts/` next to the database;
+  `:memory:` keeps both stores in memory. Legacy SQLite session logs migrate
+  once at startup.
+- `memory` (`ws-store`): no settings; both stores are lost on restart.
+- `azure-table` (`ws-store-azure`): required `account`; optional `table`
+  (`workspaces`), `container` (`transcripts`), `clientId` (user-assigned managed
+  identity), `endpoint` (Table URL) and `blobEndpoint` (Blob URL). Endpoints default
+  to `https://<account>.{table,blob}.core.windows.net`. Authentication uses managed
+  identity, then `AZURE_*` credentials or `az login`. The identity needs Storage
+  Table Data Contributor and Storage Blob Data Contributor. Both resources are
+  created if missing. Connection strings and account keys are not file settings.
+  For local Azurite, use `account: "devstoreaccount1"` and
+  `endpoint: "http://127.0.0.1:10002/devstoreaccount1"`; the public emulator key is
+  used only for that account on loopback. `blobEndpoint` defaults to the same
+  loopback URL on port 10000 (set it explicitly for custom ports).
+
+```json
+{ "storage": { "type": "azure-table", "account": "myaccount", "table": "workspaces" }, "namespaces": { "...": {} } }
+```
+
+Migration: replace `WORKSPACES_STORE` / `WORKSPACES_DB_PATH` and the old
+`WORKSPACES_AZURE_*` storage variables with `storage`; they are no longer read.
+Keep the previous SQLite path, table and container to retain existing data.
 
 ## Namespaces config
 

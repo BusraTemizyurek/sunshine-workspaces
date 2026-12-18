@@ -4,19 +4,19 @@ title: Configuration
 description: Every environment variable the server reads, with defaults, and the namespace config file with examples for Docker and Azure Container Apps boxes.
 ---
 
-The server is configured in two places: **environment variables** for the process (ports, storage, auth, credentials) and a **JSON config file** that declares namespaces. Only the server's entry point reads either; nothing is configurable over the API.
+The server is configured in two places: **environment variables** for the process (ports, auth, credentials) and a **JSON config file** that declares storage and namespaces. Only the server's entry point reads either; nothing is configurable over the API.
 
 ## Environment variables
 
 ### Server
 
-| Variable              | Default                                     | Description                                                                                                                                |
-| --------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `WORKSPACES_PORT`     | `8080`                                      | Port of the public listener.                                                                                                               |
-| `WORKSPACES_HOST`     | `127.0.0.1` (`0.0.0.0` in the server image) | Address of the public listener.                                                                                                            |
-| `WORKSPACES_CONFIG`   | `./workspaces.config.json`                  | Path of the [namespace config file](#namespace-config-file).                                                                               |
-| `WORKSPACES_BOX`      | `docker`                                    | Used only when there is no config file: box type of the fallback `default` namespace, `docker` (image `workspaces/default:dev`) or `fake`. |
-| `WORKSPACES_WEB_ROOT` | unset                                       | Serve the web UI from this directory instead of the embedded copy.                                                                         |
+| Variable              | Default                                                                         | Description                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `WORKSPACES_PORT`     | `8080`                                                                          | Port of the public listener.                                                                                                               |
+| `WORKSPACES_HOST`     | `127.0.0.1` (`0.0.0.0` in the server image)                                     | Address of the public listener.                                                                                                            |
+| `WORKSPACES_CONFIG`   | `./workspaces.config.json` (`/data/workspaces.config.json` in the server image) | Path of the [namespace config file](#namespace-config-file), including storage settings.                                                   |
+| `WORKSPACES_BOX`      | `docker`                                                                        | Used only when there is no config file: box type of the fallback `default` namespace, `docker` (image `workspaces/default:dev`) or `fake`. |
+| `WORKSPACES_WEB_ROOT` | unset                                                                           | Serve the web UI from this directory instead of the embedded copy.                                                                         |
 
 ### Boxes
 
@@ -31,18 +31,43 @@ The server is configured in two places: **environment variables** for the proces
 
 ### Storage
 
-| Variable                                     | Default                                                            | Description                                                                                                                                  |
-| -------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WORKSPACES_STORE`                           | `sqlite`                                                           | `sqlite`, `memory` (lost on restart) or `azure`. Picks both the state store and the session log store.                                       |
-| `WORKSPACES_DB_PATH`                         | `./data/workspaces.db` (`/data/workspaces.db` in the server image) | SQLite file; its directory is created if missing. Session logs go to `transcripts/` next to it.                                              |
-| `WORKSPACES_AZURE_STORAGE_ACCOUNT_URL`       | unset                                                              | With `azure`: blob endpoint, e.g. `https://<account>.blob.core.windows.net`, used with Entra ID credentials.                                 |
-| `WORKSPACES_AZURE_TABLE_URL`                 | derived from the account URL                                       | With `azure`: table endpoint, when it can't be derived.                                                                                      |
-| `WORKSPACES_AZURE_CLIENT_ID`                 | unset                                                              | With `azure`: client id of a user-assigned managed identity. Otherwise the system identity, the `AZURE_*` variables or `az login` are tried. |
-| `WORKSPACES_AZURE_STORAGE_CONNECTION_STRING` | unset                                                              | With `azure`: shared-key connection string instead of Entra ID (`UseDevelopmentStorage=true` for Azurite).                                   |
-| `WORKSPACES_AZURE_TABLE`                     | `workspaces`                                                       | With `azure`: table for state, created if missing.                                                                                           |
-| `WORKSPACES_AZURE_CONTAINER`                 | `transcripts`                                                      | With `azure`: blob container for session logs, created if missing.                                                                           |
+Storage is configured by the optional top-level `storage` object, not environment
+variables. Omitting it uses SQLite at `./data/workspaces.db` (the server image
+runs from `/`, preserving `/data/workspaces.db` in the volume).
 
-With `azure`, the identity needs **Storage Table Data Contributor** and **Storage Blob Data Contributor**.
+```json
+{
+  "storage": {
+    "type": "sqlite",
+    "path": "./data/workspaces.db"
+  },
+  "namespaces": {
+    "dev": {
+      "box": {
+        "type": "fake"
+      }
+    }
+  }
+}
+```
+
+- `sqlite`: optional `path` (default above); creates the parent directory and
+  keeps session logs in `transcripts/` next to the database. `:memory:` keeps
+  both stores in memory.
+- `memory`: no additional settings; all state and logs are lost on restart.
+- `azure-table`: required `account`; optional `table` (`workspaces`), `container`
+  (`transcripts`), `clientId` (user-assigned managed identity), `endpoint` (Table
+  URL) and `blobEndpoint` (Blob URL). The identity needs **Storage Table Data
+  Contributor** and **Storage Blob Data Contributor**. Authentication uses
+  managed identity, then `AZURE_*` credentials or `az login`. No connection
+  strings or keys are accepted in config. See [Azure Storage](deployment.md#azure-storage)
+  for cloud and Azurite examples.
+
+Each store crate validates its own settings; unknown fields stop startup.
+Relative SQLite paths resolve from the working directory, not the config file.
+Replace the old `WORKSPACES_STORE`, `WORKSPACES_DB_PATH` and
+`WORKSPACES_AZURE_*` storage variables with `storage` (keep the old database path,
+table and container to retain data); those variables are no longer read.
 
 ### Authentication
 

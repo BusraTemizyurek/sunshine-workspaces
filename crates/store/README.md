@@ -14,6 +14,9 @@ The transcript interface: `TranscriptStore`, one append-only line log per `(name
 
 Also ships `memory_transcripts()`, the `transcript_contract_tests!` suite (run against the in-memory and file stores), and `memory_store()` (deep-copies values, monotonic etags) and the `contract` module (`ws_store::contract`), a test suite every backend must pass (run against the in-memory and SQLite backends).
 
+`MemorySettings::parse` owns the memory backend's file settings: an empty object
+(the server dispatches `storage.type`); any additional setting is rejected.
+
 ## Boundaries
 
 Interface, in-memory backend and contract tests only. No I/O, no domain types, no dependency on other workspace packages.

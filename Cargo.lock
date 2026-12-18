@@ -2638,7 +2638,6 @@ dependencies = [
  "tokio",
  "tower",
  "uuid",
- "ws-azure",
  "ws-box",
  "ws-box-aca",
  "ws-box-docker",
@@ -2654,6 +2653,7 @@ name = "ws-store"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -2668,6 +2668,7 @@ dependencies = [
  "chrono",
  "hmac",
  "reqwest",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
@@ -2682,6 +2683,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "rusqlite",
+ "serde",
  "serde_json",
  "tokio",
  "uuid",

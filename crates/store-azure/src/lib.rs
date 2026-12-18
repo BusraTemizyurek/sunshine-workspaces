@@ -20,6 +20,119 @@ const DEV_ACCOUNT: &str = "devstoreaccount1";
 const DEV_KEY: &str =
     "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
 
+/// File settings, deliberately without connection strings or account keys.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AzureTableSettings {
+    pub account: String,
+    #[serde(default = "default_table")]
+    pub table: String,
+    #[serde(default = "default_container")]
+    pub container: String,
+    pub endpoint: Option<String>,
+    pub blob_endpoint: Option<String>,
+    pub client_id: Option<String>,
+}
+
+fn default_table() -> String {
+    "workspaces".into()
+}
+
+fn default_container() -> String {
+    "transcripts".into()
+}
+
+impl AzureTableSettings {
+    pub fn parse(value: &serde_json::Value) -> Result<Self, String> {
+        let settings: Self = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        if !(3..=24).contains(&settings.account.len())
+            || !settings
+                .account
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        {
+            return Err("account must be 3–24 lowercase letters or digits".into());
+        }
+        if !(3..=63).contains(&settings.table.len())
+            || !settings
+                .table
+                .starts_with(|c: char| c.is_ascii_alphabetic())
+            || !settings.table.bytes().all(|c| c.is_ascii_alphanumeric())
+        {
+            return Err("table must be 3–63 alphanumeric characters starting with a letter".into());
+        }
+        let container = &settings.container;
+        if !(3..=63).contains(&container.len())
+            || !container
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            || container.starts_with('-')
+            || container.ends_with('-')
+            || container.contains("--")
+        {
+            return Err("container must be a valid Azure container name (3–63 lowercase letters, digits or single hyphens)".into());
+        }
+        for endpoint in [&settings.endpoint, &settings.blob_endpoint]
+            .into_iter()
+            .flatten()
+        {
+            let url =
+                reqwest::Url::parse(endpoint).map_err(|e| format!("invalid endpoint: {e}"))?;
+            let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+            if (url.scheme() != "https" && !(url.scheme() == "http" && local))
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+                || url.host_str().is_none()
+            {
+                return Err("endpoint must be HTTPS (HTTP only for loopback Azurite), without credentials, query or fragment".into());
+            }
+        }
+        if settings
+            .client_id
+            .as_ref()
+            .is_some_and(|id| id.trim().is_empty())
+        {
+            return Err("clientId must not be empty".into());
+        }
+        Ok(settings)
+    }
+
+    pub fn config(&self) -> Result<AzureConfig, String> {
+        let table_url = self
+            .endpoint
+            .clone()
+            .unwrap_or_else(|| format!("https://{}.table.core.windows.net", self.account));
+        let local = reqwest::Url::parse(&table_url)
+            .is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")));
+        let blob_url = self.blob_endpoint.clone().unwrap_or_else(|| {
+            if local {
+                let mut url = reqwest::Url::parse(&table_url).unwrap();
+                url.set_port(Some(10000)).unwrap();
+                url.to_string().trim_end_matches('/').into()
+            } else {
+                format!("https://{}.blob.core.windows.net", self.account)
+            }
+        });
+        let auth = if local && self.account == DEV_ACCOUNT {
+            Auth::SharedKey {
+                account: DEV_ACCOUNT.into(),
+                key: B64.decode(DEV_KEY).unwrap(),
+            }
+        } else {
+            Auth::Token(ws_azure::credential_for(self.client_id.clone()))
+        };
+        Ok(AzureConfig {
+            blob_url,
+            table_url,
+            auth,
+            table: self.table.clone(),
+            container: self.container.clone(),
+        })
+    }
+}
+
 /// Where and how to reach the storage account.
 #[derive(Debug, Clone)]
 pub struct AzureConfig {
@@ -152,6 +265,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_file_settings_with_identity_and_azurite_endpoints() {
+        let cloud = AzureTableSettings::parse(&serde_json::json!({"account": "myaccount"}))
+            .unwrap()
+            .config()
+            .unwrap();
+        assert_eq!(cloud.table_url, "https://myaccount.table.core.windows.net");
+        assert_eq!(cloud.blob_url, "https://myaccount.blob.core.windows.net");
+        assert!(matches!(cloud.auth, Auth::Token(_)));
+        let local = AzureTableSettings::parse(&serde_json::json!({
+            "account": DEV_ACCOUNT,
+            "endpoint": "http://127.0.0.1:10002/devstoreaccount1"
+        }))
+        .unwrap()
+        .config()
+        .unwrap();
+        assert_eq!(local.blob_url, "http://127.0.0.1:10000/devstoreaccount1");
+        assert!(matches!(local.auth, Auth::SharedKey { .. }));
+        let custom = AzureTableSettings::parse(&serde_json::json!({
+            "account": DEV_ACCOUNT,
+            "endpoint": "http://localhost:11002/devstoreaccount1",
+            "blobEndpoint": "http://localhost:11000/devstoreaccount1"
+        }))
+        .unwrap()
+        .config()
+        .unwrap();
+        assert_eq!(custom.blob_url, "http://localhost:11000/devstoreaccount1");
+    }
+
+    #[test]
+    fn rejects_invalid_file_settings() {
+        for value in [
+            serde_json::json!({"account": "INVALID"}),
+            serde_json::json!({"account": "myaccount", "table": "bad-name"}),
+            serde_json::json!({"account": "myaccount", "container": "bad--name"}),
+            serde_json::json!({"account": "myaccount", "endpoint": "http://remote.example"}),
+            serde_json::json!({"account": "myaccount", "endpoint": "https://example.com?sig=secret"}),
+            serde_json::json!({"account": "myaccount", "connectionString": "secret"}),
+        ] {
+            assert!(AzureTableSettings::parse(&value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
     fn keys_round_trip() {
         for k in [
             "",
@@ -242,6 +398,39 @@ mod azurite {
         let rows = t.list("ns/p", "it's").await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].key, key);
+    }
+
+    #[tokio::test]
+    async fn file_settings_open_both_stores() {
+        use ws_store::{Backend, Op, TranscriptStore};
+        let Ok(cs) = std::env::var("WORKSPACES_TEST_AZURE_CONNECTION_STRING") else {
+            return;
+        };
+        // Exercise the file-settings path with the same account used by the contract suite.
+        let source = AzureConfig::from_connection_string(&cs, "workspaces", "transcripts").unwrap();
+        let Auth::SharedKey { account, .. } = &source.auth else {
+            return;
+        };
+        if account != DEV_ACCOUNT {
+            return;
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let settings = AzureTableSettings::parse(&serde_json::json!({
+            "account": account, "table": format!("t{id}"), "container": format!("c{id}"),
+            "endpoint": source.table_url, "blobEndpoint": source.blob_url
+        }))
+        .unwrap();
+        let (tables, transcripts) = open(&settings.config().unwrap()).await.unwrap();
+        tables
+            .batch(vec![Op::put("p", "k", serde_json::json!(42), None)])
+            .await
+            .unwrap();
+        assert_eq!(tables.get("p", "k").await.unwrap().unwrap().value, 42);
+        transcripts
+            .append("n", "w", &["line".into()])
+            .await
+            .unwrap();
+        assert_eq!(transcripts.count("n", "w").await.unwrap(), 1);
     }
 
     #[tokio::test]

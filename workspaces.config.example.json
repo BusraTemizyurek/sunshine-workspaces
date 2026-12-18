@@ -1,4 +1,8 @@
 {
+  "storage": {
+    "type": "sqlite",
+    "path": "./data/workspaces.db"
+  },
   "namespaces": {
     "github": {
       "box": {

@@ -19,6 +19,17 @@ pub use transcript::{
     check_lines, fill_page, memory_transcripts, MemoryTranscripts, TranscriptPage, TranscriptStore,
 };
 
+/// Settings owned by the in-memory backend.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemorySettings {}
+
+impl MemorySettings {
+    pub fn parse(value: &Json) -> Result<Self, String> {
+        serde_json::from_value(value.clone()).map_err(|e| e.to_string())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub value: Json,

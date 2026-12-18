@@ -50,7 +50,21 @@ How the Workspaces Service is built inside. For the components around it, see
   has its own contract suite; the in-memory and local-file
   (`<db dir>/transcripts/<ns>/<key>.jsonl`, `ws-store-sqlite`) and Azure
   append blob (`<container>/<ns>/<key>/<segment>.jsonl`, `ws-store-azure`)
-  implementations pass it. `WORKSPACES_STORE` picks both. Logs written to the
+  implementations pass it. The optional `storage` object in
+  `workspaces.config.json` picks both: `sqlite` (default, `path` defaults to
+  `./data/workspaces.db`), `memory`, or `azure-table` (`account`, optional
+  `table`, `container`, `clientId`, `endpoint` and `blobEndpoint`). Each backend
+  crate owns and validates its settings; the server dispatches by `type` and
+  wires both interfaces. The old storage environment variables are not read.
+  Azure uses the shared managed-identity/environment/dev-CLI credential chain,
+  never config connection strings; loopback Azurite with `devstoreaccount1`
+  uses its public development key. Table values are split into properties of
+  at most 30,000 UTF-16 units (15 properties maximum, below the 64 KiB/property
+  and 1 MiB/entity limits); larger values fail clearly. Keys are escaped
+  prefix-preservingly, prefix lists use range queries, and single-partition
+  batches use entity-group transactions with typed conflicts on 409/412.
+  The shared store/transcript suites run against Azurite in CI.
+  Logs written to the
   backend before this split (partition `session/<ns>/<key>`) are moved to the
   transcript store once at startup (`workspaces.migrateSessions`, idempotent,
   marked per namespace by `~sessions-migrated`).
@@ -92,9 +106,10 @@ Caller authentication is configured with `WORKSPACES_AUTH`; see [Auth](auth.md).
 builds everything once per process and passes each part only what it needs:
 
 ```rust
-let namespaces = load_namespaces(&env)?;          // WORKSPACES_CONFIG, validated at startup
+let (namespaces, storage) = load_config()?;        // WORKSPACES_CONFIG, validated at startup
+let store = open_store(&storage).await?;
 let runtime_for = ...;                            // one runtime per box type (and Docker socket)
-let core = create_core(CoreDeps { namespaces, runtime_for, store: Store::new(backend, transcripts), .. });
+let core = create_core(CoreDeps { namespaces, runtime_for, store, .. });
 core.reconcile(&Ctx::new("startup-reconcile")).await?;
 serve(create_app(core));
 ```

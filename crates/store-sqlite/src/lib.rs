@@ -9,6 +9,27 @@ pub use transcripts::{file_transcripts, FileTranscripts};
 
 use ws_store::{conflict, single_partition, Backend, Entry, Json, Op, Row, StoreError};
 
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SqliteSettings {
+    #[serde(default = "default_path")]
+    pub path: String,
+}
+
+fn default_path() -> String {
+    "./data/workspaces.db".into()
+}
+
+impl SqliteSettings {
+    pub fn parse(value: &Json) -> Result<Self, String> {
+        let settings: Self = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        if settings.path.trim().is_empty() || settings.path.contains('\0') {
+            return Err("path must be a non-empty SQLite path without NUL characters".into());
+        }
+        Ok(settings)
+    }
+}
+
 pub struct SqliteStore {
     db: Arc<Mutex<Connection>>,
 }

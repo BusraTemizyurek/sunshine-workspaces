@@ -18,7 +18,9 @@ use ws_core::{
     create_core, start_expiry_loop, start_reaper_loop, Core, CoreDeps, Ctx, NamespaceDef,
     RuntimeFor, Store,
 };
-use ws_server::config::{default_agent_token, no_secrets, parse_config, SecretRef};
+use ws_server::config::{
+    default_agent_token, no_secrets, parse_config, parse_storage, SecretRef, StorageSettings,
+};
 use ws_server::login::Login;
 use ws_server::{build_app, build_internal_app, AppState, Web};
 use ws_store::{Backend, TranscriptStore};
@@ -57,7 +59,7 @@ fn read_secret(r: &SecretRef) -> Result<String, String> {
     }
 }
 
-fn load_namespaces() -> Result<Vec<NamespaceDef>, String> {
+fn load_config() -> Result<(Vec<NamespaceDef>, StorageSettings), String> {
     let path = env("WORKSPACES_CONFIG").unwrap_or_else(|| "./workspaces.config.json".into());
     if !Path::new(&path).exists() {
         info(&format!(
@@ -68,16 +70,14 @@ fn load_namespaces() -> Result<Vec<NamespaceDef>, String> {
         } else {
             json!({ "type": "docker", "image": "workspaces/default:dev" })
         };
-        return parse_config(
-            &json!({ "namespaces": { "default": { "box": box_settings } } }),
-            &no_secrets,
-        );
+        let raw = json!({ "namespaces": { "default": { "box": box_settings } } });
+        return Ok((parse_config(&raw, &no_secrets)?, parse_storage(&raw)?));
     }
     let raw: Value = std::fs::read_to_string(&path)
         .map_err(|e| e.to_string())
         .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
         .map_err(|e| format!("Could not read workspaces config {path}: {e}"))?;
-    parse_config(&raw, &read_secret)
+    Ok((parse_config(&raw, &read_secret)?, parse_storage(&raw)?))
 }
 
 /// One runtime per box type (and Docker socket or sandbox group), shared by every namespace using it.
@@ -126,14 +126,13 @@ fn runtimes(owner: String) -> RuntimeFor {
     })
 }
 
-/// The state backend and the transcript store, picked together by `WORKSPACES_STORE`.
-async fn open_store() -> Result<Store, String> {
-    let kind = env("WORKSPACES_STORE").unwrap_or_else(|| "sqlite".into());
-    match kind.as_str() {
-        "memory" => Ok(Store::memory()),
-        "sqlite" => {
-            let path = env("WORKSPACES_DB_PATH").unwrap_or_else(|| "./data/workspaces.db".into());
-            let dir = Path::new(&path)
+/// The state backend and transcript store, selected together by file settings.
+async fn open_store(settings: &StorageSettings) -> Result<Store, String> {
+    match settings {
+        StorageSettings::Memory(_) => Ok(Store::memory()),
+        StorageSettings::Sqlite(settings) => {
+            let path = &settings.path;
+            let dir = Path::new(path)
                 .parent()
                 .filter(|d| !d.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
@@ -141,7 +140,7 @@ async fn open_store() -> Result<Store, String> {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
             let backend: Arc<dyn Backend> =
-                Arc::new(ws_store_sqlite::sqlite_store(&path).map_err(|e| e.to_string())?);
+                Arc::new(ws_store_sqlite::sqlite_store(path).map_err(|e| e.to_string())?);
             let transcripts: Arc<dyn TranscriptStore> = if path == ":memory:" {
                 Arc::new(ws_store::memory_transcripts())
             } else {
@@ -149,36 +148,13 @@ async fn open_store() -> Result<Store, String> {
             };
             Ok(Store::new(backend, transcripts))
         }
-        "azure" => {
-            let table = env("WORKSPACES_AZURE_TABLE").unwrap_or_else(|| "workspaces".into());
-            let container =
-                env("WORKSPACES_AZURE_CONTAINER").unwrap_or_else(|| "transcripts".into());
-            let cfg = match env("WORKSPACES_AZURE_STORAGE_CONNECTION_STRING") {
-                Some(cs) => {
-                    ws_store_azure::AzureConfig::from_connection_string(&cs, &table, &container)?
-                }
-                None => {
-                    let url = env("WORKSPACES_AZURE_STORAGE_ACCOUNT_URL").ok_or(
-                        "WORKSPACES_STORE=azure needs WORKSPACES_AZURE_STORAGE_ACCOUNT_URL or WORKSPACES_AZURE_STORAGE_CONNECTION_STRING",
-                    )?;
-                    let auth = ws_store_azure::Auth::Token(ws_azure::credential_for(env(
-                        "WORKSPACES_AZURE_CLIENT_ID",
-                    )));
-                    ws_store_azure::AzureConfig::from_account_url(
-                        &url,
-                        env("WORKSPACES_AZURE_TABLE_URL"),
-                        auth,
-                        &table,
-                        &container,
-                    )?
-                }
-            };
+        StorageSettings::AzureTable(settings) => {
+            let cfg = settings.config()?;
             let (backend, transcripts) = ws_store_azure::open(&cfg)
                 .await
                 .map_err(|e| format!("Azure storage: {e}"))?;
             Ok(Store::new(Arc::new(backend), Arc::new(transcripts)))
         }
-        other => Err(format!("Unknown WORKSPACES_STORE '{other}'")),
     }
 }
 
@@ -333,7 +309,7 @@ async fn main() {
         }
     }
 
-    let mut namespaces = load_namespaces().unwrap_or_else(|e| fail(&e));
+    let (mut namespaces, storage) = load_config().unwrap_or_else(|e| fail(&e));
     default_agent_token(
         &mut namespaces,
         env("CLAUDE_CODE_OAUTH_TOKEN").filter(|v| !v.trim().is_empty()),
@@ -349,7 +325,7 @@ async fn main() {
         }
     }
 
-    let store = open_store().await.unwrap_or_else(|e| fail(&e));
+    let store = open_store(&storage).await.unwrap_or_else(|e| fail(&e));
     let owner = store
         .box_owner()
         .await
@@ -467,4 +443,37 @@ async fn main() {
     })
     .await;
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+    use ws_store::Op;
+
+    #[tokio::test]
+    async fn opens_memory_and_in_memory_sqlite_with_transcripts() {
+        for kind in ["memory", "sqlite"] {
+            let storage = if kind == "sqlite" {
+                json!({"type": kind, "path": ":memory:"})
+            } else {
+                json!({"type": kind})
+            };
+            let settings = parse_storage(&json!({"storage": storage})).unwrap();
+            let store = open_store(&settings).await.unwrap();
+            store
+                .backend()
+                .batch(vec![Op::put("p", "k", json!(1), None)])
+                .await
+                .unwrap();
+            assert_eq!(
+                store.backend().get("p", "k").await.unwrap().unwrap().value,
+                json!(1)
+            );
+            store
+                .append_session("n", "w", &["line".into()])
+                .await
+                .unwrap();
+            assert_eq!(store.count_session("n", "w").await.unwrap(), 1.0);
+        }
+    }
 }

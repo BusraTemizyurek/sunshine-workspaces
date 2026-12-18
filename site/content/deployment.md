@@ -70,7 +70,7 @@ The web UI has no sign-in yet, so with `WORKSPACES_AUTH=oidc` it can't call the 
 The pieces Workspaces supports on Azure:
 
 - **`aca-sandbox` boxes** on Azure Container Apps sandboxes (preview): hardware-isolated microVMs with memory snapshots.
-- **Azure Storage** (`WORKSPACES_STORE=azure`): Table Storage for state, append blobs for session logs.
+- **Azure Storage** (`storage.type: "azure-table"` in config): Table Storage for state, append blobs for session logs.
 - **Entra ID** for API bearer tokens (`WORKSPACES_AUTH=oidc`).
 - **Managed identities** for the service and, optionally, per namespace for boxes.
 
@@ -111,13 +111,29 @@ Hibernate snapshots memory and disk and deletes the sandbox; resume restores it,
 
 ### Azure Storage
 
-```sh
-WORKSPACES_STORE=azure
-WORKSPACES_AZURE_STORAGE_ACCOUNT_URL=https://<account>.blob.core.windows.net
-WORKSPACES_AZURE_CLIENT_ID=<service identity client id>   # for a user-assigned identity
+Add storage alongside `namespaces` in `workspaces.config.json`:
+
+```json
+{
+  "storage": {
+    "type": "azure-table",
+    "account": "myaccount",
+    "table": "workspaces",
+    "container": "transcripts"
+  }
+}
 ```
 
-The table (`workspaces`) and container (`transcripts`) are created if missing. The identity needs **Storage Table Data Contributor** and **Storage Blob Data Contributor**. For local testing against Azurite, use `WORKSPACES_AZURE_STORAGE_CONNECTION_STRING=UseDevelopmentStorage=true`.
+The table and container are created if missing. Authentication uses managed
+identity (optional `storage.clientId` for a user-assigned identity), then
+`AZURE_*` credentials or `az login`. The identity needs **Storage Table Data
+Contributor** and **Storage Blob Data Contributor**.
+
+For local Azurite, use
+`{"type":"azure-table","account":"devstoreaccount1","endpoint":"http://127.0.0.1:10002/devstoreaccount1"}`
+as `storage`. The public emulator key is used only for this account on loopback;
+the Blob endpoint defaults to the same URL on port 10000. Set `blobEndpoint`
+explicitly when using custom ports. Connection strings are not config settings.
 
 ## Telemetry
 

@@ -9,9 +9,9 @@ COPY --chmod=755 ${TARGETARCH}/workspaces-server /workspaces-server
 
 ENV WORKSPACES_HOST=0.0.0.0 \
   WORKSPACES_PORT=8080 \
-  WORKSPACES_DB_PATH=/data/workspaces.db
+  WORKSPACES_CONFIG=/data/workspaces.config.json
 
-WORKDIR /data
+WORKDIR /
 VOLUME /data
 EXPOSE 8080
 ENTRYPOINT ["/workspaces-server"]

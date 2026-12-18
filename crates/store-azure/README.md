@@ -4,6 +4,17 @@ Azure Storage implementations of the `ws-store` interfaces, over a small reqwest
 
 `open(&AzureConfig)` creates the table and container if they are missing, and returns both stores. Build the config with `AzureConfig::from_connection_string` or `AzureConfig::from_account_url`.
 
+The server's `storage.type: "azure-table"` uses this crate's strict
+`AzureTableSettings::parse` instead: required `account`, optional `table`
+(`workspaces`), `container` (`transcripts`), `clientId`, `endpoint` (Table URL)
+and `blobEndpoint`. `config()` builds `AzureConfig` with the shared `ws-azure`
+managed-identity/environment/dev-CLI credential chain; no connection strings or
+keys are accepted in file settings. Endpoint overrides require HTTPS, except
+HTTP on loopback. `devstoreaccount1` with a loopback Table endpoint uses the
+public Azurite key and defaults its Blob endpoint to the same URL on port 10000;
+override `blobEndpoint` for custom ports. The connection-string constructor is
+retained for library callers and integration tests, not server configuration.
+
 ## `AzureTables`: `Backend` on Table Storage
 
 - Partition and key map to `PartitionKey` and `RowKey`. Bytes outside `[A-Za-z0-9-_.:@]` are escaped as `!XX`, because Table keys may not contain `/ \ # ?` or control characters. The escaping keeps prefixes, so `list` is a `RowKey` range query; rows are re-sorted by decoded key.

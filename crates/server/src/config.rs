@@ -20,6 +20,37 @@ pub fn no_secrets(_: &SecretRef) -> Result<String, String> {
     Err("Secrets are not available".into())
 }
 
+#[derive(Debug, Clone)]
+pub enum StorageSettings {
+    Sqlite(ws_store_sqlite::SqliteSettings),
+    Memory(ws_store::MemorySettings),
+    AzureTable(ws_store_azure::AzureTableSettings),
+}
+
+pub fn parse_storage(raw: &Value) -> Result<StorageSettings, String> {
+    let value = raw
+        .get("storage")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({"type": "sqlite"}));
+    let mut fields = value
+        .as_object()
+        .cloned()
+        .ok_or("storage must be an object")?;
+    let kind = fields.shift_remove("type");
+    let settings = Value::Object(fields);
+    let parsed = match kind.as_ref().and_then(Value::as_str) {
+        Some("sqlite") => {
+            ws_store_sqlite::SqliteSettings::parse(&settings).map(StorageSettings::Sqlite)
+        }
+        Some("memory") => ws_store::MemorySettings::parse(&settings).map(StorageSettings::Memory),
+        Some("azure-table") => {
+            ws_store_azure::AzureTableSettings::parse(&settings).map(StorageSettings::AzureTable)
+        }
+        _ => Err("type must be sqlite, memory or azure-table".into()),
+    };
+    parsed.map_err(|e| format!("storage: {e}"))
+}
+
 #[derive(Default)]
 struct Issues(Vec<(Vec<String>, String)>);
 
@@ -450,7 +481,10 @@ pub fn default_agent_token(defs: &mut [NamespaceDef], token: Option<String>) {
 pub fn parse_config(raw: &Value, read_secret: ReadSecret<'_>) -> Result<Vec<NamespaceDef>, String> {
     let mut issues = Issues::default();
     let mut parsed = Vec::new();
-    if let Some(root) = strict(&mut issues, Some(raw), &[], &["namespaces"]) {
+    if let Some(root) = strict(&mut issues, Some(raw), &[], &["namespaces", "storage"]) {
+        if let Err(e) = parse_storage(raw) {
+            issues.add(&["storage".into()], e);
+        }
         let path = vec!["namespaces".to_string()];
         match root.get("namespaces") {
             Some(Value::Object(namespaces)) => {
@@ -522,6 +556,43 @@ mod tests {
 
     fn parse(raw: Value) -> Result<Vec<NamespaceDef>, String> {
         parse_config(&raw, &no_secrets)
+    }
+
+    #[test]
+    fn selects_storage_and_defaults_to_sqlite() {
+        let mut raw = json!({"namespaces": {"dev": {"box": {"type": "fake"}}}});
+        let StorageSettings::Sqlite(settings) = parse_storage(&raw).unwrap() else {
+            panic!("expected default SQLite");
+        };
+        assert_eq!(settings.path, "./data/workspaces.db");
+        for storage in [
+            json!({"type": "sqlite", "path": ":memory:"}),
+            json!({"type": "memory"}),
+            json!({"type": "azure-table", "account": "myaccount", "table": "workspaces"}),
+        ] {
+            raw["storage"] = storage;
+            parse(raw.clone()).unwrap();
+            match parse_storage(&raw).unwrap() {
+                StorageSettings::Sqlite(s) => assert_eq!(s.path, ":memory:"),
+                StorageSettings::Memory(_) | StorageSettings::AzureTable(_) => {}
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_backend_settings_at_startup() {
+        for storage in [
+            json!(null),
+            json!({}),
+            json!({"type": "azure"}),
+            json!({"type": "sqlite", "path": ""}),
+            json!({"type": "sqlite", "path": 123}),
+            json!({"type": "memory", "path": "unused"}),
+            json!({"type": "azure-table", "account": "myaccount", "connectionString": "secret"}),
+        ] {
+            let raw = json!({"storage": storage, "namespaces": {"dev": {"box": {"type": "fake"}}}});
+            assert!(parse(raw).unwrap_err().contains("storage"));
+        }
     }
 
     #[test]
