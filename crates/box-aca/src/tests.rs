@@ -202,6 +202,32 @@ fn accepts_only_supported_sizes() {
 }
 
 #[test]
+fn requires_explicit_group_location_and_rejects_legacy_pool() {
+    let base = serde_json::to_value(settings()).unwrap();
+    for field in ["subscription", "resourceGroup", "region", "sandboxGroup"] {
+        let mut v = base.clone();
+        v.as_object_mut().unwrap().remove(field);
+        let error = AcaBoxSettings::parse(&v).unwrap_err();
+        assert!(error.contains(field), "{field}: {error}");
+    }
+    for region in [
+        "",
+        "West US 2",
+        "https://management.westus2.azuredevcompute.io",
+    ] {
+        let mut v = base.clone();
+        v["region"] = region.into();
+        let error = AcaBoxSettings::parse(&v).unwrap_err();
+        assert!(error.contains("region"), "{region}: {error}");
+    }
+    let mut v = base;
+    v["pool"] =
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.App/sessionPools/old".into();
+    let error = AcaBoxSettings::parse(&v).unwrap_err();
+    assert!(error.contains("unknown field `pool`"), "{error}");
+}
+
+#[test]
 fn check_service_url_requires_https_except_loopback() {
     assert_eq!(check_service_url("https://ws.example.com"), None);
     assert_eq!(check_service_url("http://127.0.0.1:8080"), None);

@@ -70,10 +70,13 @@ validates each namespace's `box` against them. Types today: `docker`
 (`ws-box-docker`: a `sleep infinity` container labelled
 `workspaces.managed=true`, `workspaces.namespace`, `workspaces.key` and a stable
 store-specific `workspaces.owner`; only managed containers are ever removed,
-and orphan inventory is scoped to the owner and configured namespace) and `fake` (in memory, for tests and
+and orphan inventory is scoped to the owner and configured namespace),
+`aca-sandbox` (`ws-box-aca`: externally provisioned sandbox groups and imported
+disk images, with memory/disk snapshots; explicit group `region`, no ARM
+location discovery), and `fake` (in memory, for tests and
 dev). A workspace stores the box settings it was created with, so it is
 destroyed by the right runtime even after config changes. New types (e.g.
-ACA sandboxes, Azure VMs) are added as new packages.
+Azure VMs) are added as new packages.
 
 **Planned:**
 

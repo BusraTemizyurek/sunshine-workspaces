@@ -15,6 +15,35 @@ HTTP: every request has a 10 s connect and 60 s total timeout. Throttling (`429`
 
 Exports `AcaBoxSettings` and its parser for namespace config:
 
+Minimal `workspaces.config.json` (all six `box` fields are required):
+
+```json
+{
+  "namespaces": {
+    "ado": {
+      "box": {
+        "type": "aca-sandbox",
+        "image": "<ready-disk-image-id-in-this-group>",
+        "subscription": "<subscription-id>",
+        "resourceGroup": "workspaces-rg",
+        "region": "westus2",
+        "sandboxGroup": "ado-boxes"
+      }
+    }
+  }
+}
+```
+
+`region` is the sandbox group's actual Azure location and is always explicit.
+The service does not discover it through ARM and needs no additional ARM read
+permission for discovery. A resource group's location describes its metadata,
+not necessarily the location of its resources; do not use it as a proxy.
+Deployment tooling can write the group's location into this config.
+`sandboxGroup` is a group **name**, not a resource ID. Dynamic Sessions `pool`
+settings and other unknown fields are rejected at startup.
+
+All settings, including optional overrides:
+
 ```json
 {
   "type": "aca-sandbox",
@@ -65,7 +94,42 @@ Every box in a sandbox group can get tokens for every identity attached to the g
 - Volumes are not used: a snapshot pins a mounted volume.
 - A memory snapshot keeps the box's in-memory secrets (env) as well as its disk. The agent host deletes the env file once loaded and wipes GitHub credentials after each turn, and the service rotates the box token on every resume (see `docs/design/workspaces-internal.md`), so a snapshot's token is useless once the host has exchanged it.
 - Sandbox egress goes through a TLS-inspecting proxy: the agent host trusts the system CA store and `images/default` points Node, OpenSSL and Python tools at it.
-- Not live-tested yet (including whether the managed identity endpoint is reachable from sandboxes, and `az login --identity` in a box); unit tests run against a fake `AcaClient` passed to `AcaRuntime::new`.
+- Not live-tested yet (including whether the managed identity endpoint is reachable from sandboxes, and `az login --identity` in a box); unit tests run against a fake `AcaClient` passed through `AcaRuntimeOptions`.
+
+## Opt-in Azure lifecycle test
+
+Ordinary `cargo test -p ws-box-aca` runs offline unit tests and skips the live
+test. To opt in, first complete setup steps 1–3 above using a **dedicated test group**
+and an imported, Ready Linux image containing `/bin/sh` and `sleep`. Authenticate
+with the credential chain described above. From the repository root, put the
+minimal **box object** (not the whole server config) in
+`target/aca-test-settings.json`; create `target/` first if needed. No credentials
+belong in that file. Pass an absolute path because Cargo runs tests from the
+crate directory.
+
+```sh
+WORKSPACES_ACA_TESTS=1 \
+WORKSPACES_ACA_TEST_SETTINGS="$PWD/target/aca-test-settings.json" \
+cargo test -p ws-box-aca --test lifecycle -- --nocapture
+```
+
+Opting in creates **billable Azure resources**. Missing settings or credentials
+fail the opted-in test rather than silently skipping. It checks real create,
+ownership labels, hibernate, resume, recovery-snapshot retention/collection and
+idempotent destroy. It overrides `command` with an idle shell and
+`autoDeleteSeconds` with one hour: it never starts an agent, contacts a running
+Workspaces service or sends real workspace tokens. Consequently this is a
+provider lifecycle test, not proof of agent message exchange, process-memory
+continuity or managed identity access inside a box. A full workspace smoke test
+still requires the default agent-host command and a reachable public HTTPS
+`WORKSPACES_INTERNAL_URL`.
+
+Each run uses a random box key, prints its group and ownership identifier, and
+attempts cleanup even after an operation fails or the 15-minute lifecycle
+deadline expires (cleanup has a separate five-minute deadline). Cleanup is scoped
+to that box's labels and snapshot-name prefix, never the entire group. If the
+test is interrupted or cleanup fails, remove those printed fixture resources
+manually. The one-hour sandbox deletion backstop does **not** delete snapshots.
 
 ## Boundaries
 

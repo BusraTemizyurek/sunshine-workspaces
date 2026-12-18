@@ -484,8 +484,12 @@ when the current state began.
   `environment`. Boxes pull from the service, so `WORKSPACES_INTERNAL_URL`
   must be a public https URL. Sandboxes stay up between messages and
   hibernate after the namespace `idleTimeout`. Each namespace maps to
-  exactly one sandbox group, created outside the service. A user-assigned
-  managed identity may be attached to the group; every box in the group can
+  exactly one sandbox group, created outside the service.
+  The group's `region` is required explicitly alongside `subscription`,
+  `resourceGroup`, `sandboxGroup` and `image`; there is no ARM location discovery
+  or discovery permission requirement. A resource group's location is not a
+  proxy for its sandbox group's location. A user-assigned managed identity
+  may be attached to the group; every box in the group can
   use it, which is why groups aren't shared between namespaces. If the
   namespace sets `managedIdentityClientId`, it goes into the box env file as
   `AZURE_CLIENT_ID` so `az login --identity` (the default image has no `az`; add it in a custom image)
