@@ -285,6 +285,92 @@ async fn caches_jwt_and_installation() {
 }
 
 #[tokio::test]
+async fn installation_cache_is_shared_by_app_and_owner_not_owner_alone() {
+    let (first_fetch, first_calls) = fake_github(vec![
+        ("GET /orgs/acme/installation", 200, Some(json!({ "id": 7 }))),
+        token_route(),
+    ]);
+    let (second_fetch, second_calls) = fake_github(vec![
+        ("GET /orgs/acme/installation", 200, Some(json!({ "id": 8 }))),
+        (
+            "POST /app/installations/8/access_tokens",
+            201,
+            Some(json!({ "token": "ghs_2", "expires_at": "2026-01-01T01:00:00Z" })),
+        ),
+    ]);
+    let fetch: Fetch = Arc::new(move |req| {
+        let auth = &req
+            .headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .unwrap()
+            .1;
+        match decode(auth[7..].split('.').nth(1).unwrap())["iss"]
+            .as_u64()
+            .unwrap()
+        {
+            42 => first_fetch(req),
+            43 => second_fetch(req),
+            app_id => panic!("unexpected app id: {app_id}"),
+        }
+    });
+    let namespaces = [("first", 42.0), ("second", 43.0), ("shared", 42.0)];
+    let core = create_core(CoreDeps {
+        fetch: Some(fetch),
+        namespaces: namespaces
+            .iter()
+            .map(|(name, app_id)| {
+                let mut n = NamespaceDef::new(name, ws_box::BoxSettings::new("fake", "img"));
+                n.github_app = Some(GithubAppDef {
+                    app_id: *app_id,
+                    private_key: keys().0.clone(),
+                    installation: Installation::Owner("acme".into()),
+                    permissions: None,
+                    copilot: false,
+                });
+                n
+            })
+            .collect(),
+        ..Default::default()
+    });
+    for (name, app_id) in namespaces {
+        core.workspaces
+            .create(&ctx(), name, "w", Default::default())
+            .await
+            .unwrap();
+        let id = core
+            .messages
+            .send(&ctx(), name, "w", "hi")
+            .await
+            .unwrap()
+            .id;
+        core.messages.next(&ctx(), name, "w", 0).await.unwrap();
+        for _ in 0..2 {
+            let token = core.github.token(&ctx(), name, "w", &id).await.unwrap();
+            assert_eq!(token.token, if app_id == 42.0 { "ghs_1" } else { "ghs_2" });
+        }
+    }
+    assert_eq!(
+        paths(&first_calls),
+        [
+            "GET /orgs/acme/installation",
+            "POST /app/installations/7/access_tokens",
+            "POST /app/installations/7/access_tokens",
+            "POST /app/installations/7/access_tokens",
+            "POST /app/installations/7/access_tokens",
+        ]
+    );
+    assert_eq!(
+        paths(&second_calls),
+        [
+            "GET /orgs/acme/installation",
+            "POST /app/installations/8/access_tokens",
+            "POST /app/installations/8/access_tokens",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn does_not_cache_missing_installation() {
     let e = setup(vec![], Installation::Owner("ghost".into())).await;
     assert!(e.core.github.token(&ctx(), "n", "w", &e.id).await.is_err());

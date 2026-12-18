@@ -211,7 +211,8 @@ impl Github {
             Installation::Id(id) => return Ok(Lookup::Id(*id)),
             Installation::Owner(o) => o,
         };
-        if let Some((id, until)) = self.0.state.lock().unwrap().installations.get(owner) {
+        let cache_key = format!("{}:{owner}", app.app_id);
+        if let Some((id, until)) = self.0.state.lock().unwrap().installations.get(&cache_key) {
             if *until > (self.0.now)() {
                 return Ok(Lookup::Id(*id));
             }
@@ -244,7 +245,7 @@ impl Github {
                 .lock()
                 .unwrap()
                 .installations
-                .insert(owner.clone(), (id, (self.0.now)() + INSTALLATION_TTL_MS));
+                .insert(cache_key, (id, (self.0.now)() + INSTALLATION_TTL_MS));
             return Ok(Lookup::Id(id));
         }
         Ok(Lookup::Missing)
