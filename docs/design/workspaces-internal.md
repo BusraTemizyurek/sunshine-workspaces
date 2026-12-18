@@ -541,7 +541,7 @@ once at startup; the server refuses to start on any error.
 - `init` (optional): a shell command run once in each new box before the
   first turn. See "Init command".
 - `github.app` (optional): `{appId, privateKey, installation,
-  permissions?}`. `privateKey` is a reference, `{"env": "VAR"}` or
+  permissions?, copilot?}`. `privateKey` is a reference, `{"env": "VAR"}` or
   `{"file": "path"}`, resolved by `main.rs`; config never holds secrets.
   `installation` is `{"owner": "org-or-user"}` or `{"id": 123}`. See
   "GitHub App tokens".
