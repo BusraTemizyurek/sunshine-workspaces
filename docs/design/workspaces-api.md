@@ -170,6 +170,18 @@ failed: <error>`. Its output is in the session log. See "Init command" in
 
 #### `GET /workspaces`
 
+Results are ordered by `lastActiveAt`, newest first, with all `terminated`
+workspaces after all non-terminated workspaces. Each group uses the same
+activity order; equal timestamps are ordered by key ascending. No other state
+has priority over activity. Prefix, state and label filters preserve this order,
+which applies globally before pagination.
+
+Treat `nextCursor` as opaque and pass it unchanged with the same filters to
+continue. It records the last row's activity-order boundary, not a row offset
+or a lookup of the row's current activity. Pages are live, not a snapshot:
+activity or state changes between requests may move rows across the boundary;
+refresh from the first page to see the current order.
+
 ```ts
 // Query
 {

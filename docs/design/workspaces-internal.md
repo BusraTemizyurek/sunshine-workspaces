@@ -56,6 +56,23 @@ How the Workspaces Service is built inside. For the components around it, see
   marked per namespace by `~sessions-migrated`).
 - **Telemetry** (planned): OpenTelemetry traces, metrics and logs.
 
+### Workspace list ordering
+
+The public `workspaces.list` in `ws-core` reads the complete filtered workspace
+list, sorts non-terminated before terminated, then `lastActiveAt` descending
+and key ascending, and only then applies its cursor and limit. The current
+`Backend.list` already reads an entire key-prefix partition; no backend schema,
+index migration or provider-specific query is needed. This is an in-memory sort
+per public list request, not an indexed activity query.
+
+The opaque string cursor encodes `(terminated, lastActiveAt, key)` at issuance,
+so changing or removing the boundary workspace does not change the boundary.
+Legacy key cursors are accepted when the key still matches the filters.
+Internal `Store::list_workspaces` and background scans retain key ordering and
+key cursors. The web UI renders the server's order, appends subsequent pages
+without a local sort, and replaces the list with a fresh first page on polling.
+Concurrent changes are not snapshot-isolated.
+
 ## Call context
 
 Each transport builds a `ctx` per request and passes it into every core call:

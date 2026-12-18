@@ -141,7 +141,7 @@ async fn get_returns_or_not_found() {
 }
 
 #[tokio::test]
-async fn list_pages_sorted_by_key() {
+async fn list_pages_break_activity_ties_by_key() {
     let core = setup();
     for k in ["c", "a", "b"] {
         core.workspaces
@@ -162,14 +162,14 @@ async fn list_pages_sorted_by_key() {
             .collect::<Vec<_>>(),
         ["a", "b"]
     );
-    assert_eq!(first.next_cursor.as_deref(), Some("b"));
+    assert!(first.next_cursor.is_some());
     let second = core
         .workspaces
         .list(
             &ctx(),
             "team-a",
             WorkspaceListQuery {
-                cursor: Some("b".into()),
+                cursor: first.next_cursor,
                 limit: 2,
                 ..Default::default()
             },
@@ -185,6 +185,228 @@ async fn list_pages_sorted_by_key() {
         ["c"]
     );
     assert_eq!(second.next_cursor, None);
+    let legacy = core
+        .workspaces
+        .list(
+            &ctx(),
+            "team-a",
+            WorkspaceListQuery {
+                cursor: Some("b".into()),
+                ..list(2)
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(legacy, second);
+}
+
+#[tokio::test]
+async fn list_orders_globally_before_paging_and_filtering() {
+    use WorkspaceState::{Failed, Ready, Running, Terminated};
+
+    let clock = ManualClock::at(T0);
+    let core = core_with(&clock, vec![ns("team-a")], None);
+    for (key, minute, state, env) in [
+        ("gh:z", 0, Ready, "dev"),
+        ("gh:running", 0, Running, "prod"),
+        ("gh:a", 1, Ready, "prod"),
+        ("gh:c", 2, Ready, "prod"),
+        ("gh:b", 2, Ready, "dev"),
+        ("gh:ended-old", 3, Terminated, "prod"),
+        ("gh:ended-new", 4, Terminated, "dev"),
+        ("other", 5, Ready, "prod"),
+        ("gh:failed", 6, Failed, "prod"),
+    ] {
+        clock.set(T0);
+        clock.advance(minute * 60_000);
+        core.workspaces
+            .create(&ctx(), "team-a", key, with_labels(&[("env", env)]))
+            .await
+            .unwrap();
+        let mut stored = core
+            .store
+            .get_workspace("team-a", key)
+            .await
+            .unwrap()
+            .unwrap();
+        stored.value.state = state;
+        assert!(core
+            .store
+            .update_workspace("team-a", &stored.value, &stored.etag)
+            .await
+            .unwrap());
+    }
+
+    for (mut query, expected) in [
+        (
+            list(2),
+            vec![
+                "gh:failed",
+                "other",
+                "gh:b",
+                "gh:c",
+                "gh:a",
+                "gh:running",
+                "gh:z",
+                "gh:ended-new",
+                "gh:ended-old",
+            ],
+        ),
+        (
+            WorkspaceListQuery {
+                prefix: Some("gh:".into()),
+                ..list(2)
+            },
+            vec![
+                "gh:failed",
+                "gh:b",
+                "gh:c",
+                "gh:a",
+                "gh:running",
+                "gh:z",
+                "gh:ended-new",
+                "gh:ended-old",
+            ],
+        ),
+        (
+            WorkspaceListQuery {
+                state: Some(Ready),
+                ..list(2)
+            },
+            vec!["other", "gh:b", "gh:c", "gh:a", "gh:z"],
+        ),
+        (
+            WorkspaceListQuery {
+                state: Some(Terminated),
+                ..list(2)
+            },
+            vec!["gh:ended-new", "gh:ended-old"],
+        ),
+        (
+            WorkspaceListQuery {
+                label: vec!["env=prod".into()],
+                ..list(2)
+            },
+            vec![
+                "gh:failed",
+                "other",
+                "gh:c",
+                "gh:a",
+                "gh:running",
+                "gh:ended-old",
+            ],
+        ),
+        (
+            WorkspaceListQuery {
+                state: Some(Ready),
+                prefix: Some("gh:".into()),
+                label: vec!["env=prod".into()],
+                ..list(2)
+            },
+            vec!["gh:c", "gh:a"],
+        ),
+    ] {
+        let mut actual = Vec::new();
+        loop {
+            let page = core
+                .workspaces
+                .list(&ctx(), "team-a", query.clone())
+                .await
+                .unwrap();
+            assert!(!page.items.is_empty());
+            actual.extend(page.items.into_iter().map(|w| w.key));
+            assert!(
+                actual.len() <= expected.len(),
+                "pagination must make progress"
+            );
+            query.cursor = page.next_cursor;
+            if query.cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(actual, expected);
+    }
+}
+
+#[tokio::test]
+async fn list_cursor_keeps_its_boundary_when_anchor_changes_or_disappears() {
+    let clock = ManualClock::at(T0);
+    let core = core_with(&clock, vec![ns("team-a")], None);
+    for key in ["a", "b", "c"] {
+        core.workspaces
+            .create(&ctx(), "team-a", key, Default::default())
+            .await
+            .unwrap();
+        clock.advance(60_000);
+    }
+    let first = core
+        .workspaces
+        .list(&ctx(), "team-a", list(1))
+        .await
+        .unwrap();
+    assert_eq!(first.items[0].key, "c");
+    core.workspaces
+        .create(&ctx(), "team-a", "new", Default::default())
+        .await
+        .unwrap();
+    let mut anchor = core
+        .store
+        .get_workspace("team-a", "c")
+        .await
+        .unwrap()
+        .unwrap();
+    clock.advance(60_000);
+    anchor.value.last_active_at = crate::time::iso((clock.clock())());
+    assert!(core
+        .store
+        .update_workspace("team-a", &anchor.value, &anchor.etag)
+        .await
+        .unwrap());
+    let refreshed = core
+        .workspaces
+        .list(&ctx(), "team-a", list(4))
+        .await
+        .unwrap();
+    assert_eq!(
+        refreshed
+            .items
+            .iter()
+            .map(|w| w.key.as_str())
+            .collect::<Vec<_>>(),
+        ["c", "new", "b", "a"]
+    );
+    let query = WorkspaceListQuery {
+        cursor: first.next_cursor,
+        ..list(2)
+    };
+    for remove in [false, true] {
+        if remove {
+            let anchor = core
+                .store
+                .get_workspace("team-a", "c")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(core
+                .store
+                .delete_workspace("team-a", "c", &anchor.etag)
+                .await
+                .unwrap());
+        }
+        let page = core
+            .workspaces
+            .list(&ctx(), "team-a", query.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|w| w.key.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "a"]
+        );
+        assert_eq!(page.next_cursor, None);
+    }
 }
 
 #[tokio::test]

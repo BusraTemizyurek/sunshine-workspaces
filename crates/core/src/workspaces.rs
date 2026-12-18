@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -28,6 +29,16 @@ const SWEEPABLE: [WorkspaceState; 3] = [
 const STUCK_TERMINATE_MS: f64 = 5.0 * 60_000.0;
 /// Bounds one pass per namespace; the rest wait for the next pass.
 const MAX_PER_PASS: usize = 1000;
+
+type WorkspaceCursor = (bool, Reverse<String>, String);
+
+fn workspace_order(w: &StoredWorkspace) -> WorkspaceCursor {
+    (
+        w.state == WorkspaceState::Terminated,
+        Reverse(w.last_active_at.clone()),
+        w.key.clone(),
+    )
+}
 
 /// One workspace the sweep terminated or removed.
 #[derive(Debug, Clone, PartialEq)]
@@ -556,29 +567,36 @@ impl Workspaces {
         if !self.d().defs.contains_key(ns) {
             return err(ErrorKind::NotFound, format!("Namespace '{ns}' not found"));
         }
-        let page = self
+        let mut page = self
             .d()
             .store
             .list_workspaces(
                 ns,
                 &WorkspaceListOptions {
-                    after: q.cursor,
-                    limit: q.limit + 1,
+                    after: None,
+                    limit: usize::MAX,
                     state: q.state,
                     prefix: q.prefix,
                     labels: parse_labels(&q.label),
                 },
             )
             .await?;
-        let items: Vec<_> = page
-            .iter()
-            .take(q.limit)
-            .map(StoredWorkspace::summary)
-            .collect();
-        let next_cursor = match items.last() {
-            Some(last) if page.len() > q.limit => Some(last.key.clone()),
-            _ => None,
-        };
+        // Backend lists are key-ordered, so sort the whole filtered result
+        // before applying the public page boundary.
+        page.sort_by_cached_key(workspace_order);
+        if let Some(cursor) = q.cursor {
+            let after = serde_json::from_str::<WorkspaceCursor>(&cursor)
+                .ok()
+                // Accept key cursors issued before activity ordering.
+                .or_else(|| page.iter().find(|w| w.key == cursor).map(workspace_order));
+            page.retain(|w| after.as_ref().is_some_and(|a| workspace_order(w) > *a));
+        }
+        let more = page.len() > q.limit;
+        page.truncate(q.limit);
+        let next_cursor = page.last().filter(|_| more).map(|w| {
+            serde_json::to_string(&workspace_order(w)).expect("workspace cursor is serializable")
+        });
+        let items: Vec<_> = page.iter().map(StoredWorkspace::summary).collect();
         Ok(WorkspaceList { items, next_cursor })
     }
 

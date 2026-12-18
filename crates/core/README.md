@@ -22,6 +22,13 @@ partition `service`, key `box-owner`, used by the server to scope Docker ownersh
 
 Workspaces persist through `Store::new(backend)` over a `ws-store` `Backend` (defaults to the in-memory backend). Updates and deletes are conditional on the etag read, so concurrent writers get `Conflict` instead of lost updates. Partition: `workspaces/<namespace>` (key = workspace key).
 
+The public `workspaces.list` returns non-terminated workspaces before terminated
+ones, each group by `lastActiveAt` newest first (key ascending for ties).
+It sorts the full filtered result before paging, with an opaque activity-boundary
+cursor. This uses the backend's existing full-prefix read, with no new index.
+Internal store lists and sweep cursors remain key-ordered. Pages reflect live
+records, not a snapshot; refresh starts at the current first page.
+
 Messages live in partition `messages/<namespace>/<key>` with ids that sort by creation. `messages.next` claims the oldest queued message by etag CAS (at most one running per workspace), and `messages.complete` records the answer or error. At create, each box gets a random token (only its sha256 is stored) and `boxEnv` plus `WORKSPACES_TOKEN`/`WORKSPACES_WORKSPACE` as env. `messages.authorize` checks the token. `workspaces.terminate` (`DELETE`) moves a workspace to `terminating`, marks its queued and running messages `cancelled`, destroys the box and its snapshots and leaves it `terminated`, keeping record, messages and logs; terminated workspaces take no messages (`Conflict`), can't be updated or resumed, and keep their key.
 
 `messages.send_idempotent` accepts an optional caller-provided idempotency key.

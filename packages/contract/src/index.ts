@@ -121,6 +121,7 @@ export const WorkspaceListQuery = z.object({
   state: WorkspaceState.optional(),
   prefix: z.string().optional(),
   label: z.array(z.string().regex(/^[^=]+=/, "Expected name=value")).optional(),
+  /** Opaque nextCursor from the preceding page, reused with the same filters. */
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });
@@ -138,6 +139,7 @@ export const WorkspaceSummary = Workspace.pick({
 export type WorkspaceSummary = z.infer<typeof WorkspaceSummary>;
 
 export const WorkspaceList = z.object({
+  /** Non-terminated first; each group by lastActiveAt descending, then key ascending, across pages. */
   items: z.array(WorkspaceSummary),
   nextCursor: z.string().optional(),
 });
