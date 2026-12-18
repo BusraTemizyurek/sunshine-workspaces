@@ -132,7 +132,7 @@ const Config = ({ ns }: { ns: Namespace }) => (
       <dd className="mono">{ns.defaultTtl}</dd>
       <dt>Idle timeout</dt>
       <dd className="mono">{ns.idleTimeout ?? "never"}</dd>
-      <dt>Copilot auth</dt>
+      <dt>GitHub auth</dt>
       <dd>{ns.githubApp ? "GitHub App" : "Server token"}</dd>
       <dt>Init</dt>
       <dd className="mono">{ns.init ?? "—"}</dd>
