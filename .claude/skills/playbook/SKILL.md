@@ -20,7 +20,9 @@ description: How we do engineering in this repo for any incoming work - a plain 
   `cargo test -p <crate>` for touched crates. Fix failures; don't skip checks.
 - Update READMEs/design docs that your change affects.
 - Commits: short imperative subject; include any required trailers.
-  PRs: concise title and body (what and why).
+  PRs: concise title and body (what and why). Right after opening a PR,
+  enable auto-merge: `gh pr merge <n> --auto --squash`. It merges once the
+  required checks pass and a review is approved.
 - Don't wait for or poll CI (`gh run watch`, `gh pr checks --watch`, sleep
   loops). Push, then end your turn. CI failures arrive as new events.
 - Ask only when truly blocked; otherwise make a reasonable call and say so.
