@@ -162,6 +162,7 @@ async fn extends_expiry_on_activity() {
             &m.id,
             &MessageResult::Answer {
                 answer: "ok".into(),
+                done: false,
             },
         )
         .await
@@ -385,4 +386,67 @@ async fn sweep_drops_stale_rows() {
             .unwrap(),
         vec![row("w", "2026-01-01T01:00:00.000Z")]
     );
+}
+
+async fn finish(e: &Env, done: bool) -> String {
+    let m = e
+        .core
+        .messages
+        .next(&ctx(), "n", "w", 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let result = MessageResult::Answer {
+        answer: "ok".into(),
+        done,
+    };
+    e.core
+        .messages
+        .complete(&ctx(), "n", "w", &m.id, &result)
+        .await
+        .unwrap();
+    m.id
+}
+
+async fn swept(e: &Env) -> usize {
+    let r = e.core.workspaces.sweep_expired(&ctx()).await.unwrap();
+    r.terminated.len()
+}
+
+#[tokio::test]
+async fn ends_a_workspace_its_agent_is_done_with_and_keeps_the_answer() {
+    let e = setup();
+    e.core
+        .workspaces
+        .create(&ctx(), "n", "w", Default::default())
+        .await
+        .unwrap();
+    e.core.messages.send(&ctx(), "n", "w", "hi").await.unwrap();
+    let id = finish(&e, true).await;
+    assert_eq!(swept(&e).await, 1);
+    let w = e.core.workspaces.get(&ctx(), "n", "w").await.unwrap();
+    assert_eq!(w.state, WorkspaceState::Terminated);
+    let list = e.core.messages.list(&ctx(), "n", "w").await.unwrap();
+    let m = list.items.iter().find(|m| m.id == id).unwrap();
+    assert_eq!(m.answer.as_deref(), Some("ok"));
+}
+
+#[tokio::test]
+async fn a_message_queued_meanwhile_keeps_a_done_workspace() {
+    let e = setup();
+    e.core
+        .workspaces
+        .create(&ctx(), "n", "w", Default::default())
+        .await
+        .unwrap();
+    for text in ["merged", "wait, one more thing"] {
+        e.core.messages.send(&ctx(), "n", "w", text).await.unwrap();
+    }
+    finish(&e, true).await;
+    assert_eq!(swept(&e).await, 0);
+    // The next turn didn't ask again, so the workspace is back on its TTL.
+    finish(&e, false).await;
+    assert_eq!(swept(&e).await, 0);
+    e.clock.advance(HOUR);
+    assert_eq!(swept(&e).await, 1);
 }

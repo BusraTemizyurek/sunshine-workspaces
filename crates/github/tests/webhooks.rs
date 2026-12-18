@@ -325,32 +325,79 @@ async fn unsupported_unknown_repo_and_own_bot_events_are_ignored() {
 }
 
 #[tokio::test]
-async fn non_workspace_prs_get_their_own_workspace_terminated_on_close() {
+async fn closing_events_tell_the_workspace_and_never_create_or_terminate_it() {
     let (api, state) = upstream(workspaces_success).await;
     let adapter = integration(&api.url, config(raw_config()));
-    for (action, merged) in [("opened", false), ("closed", false), ("closed", true)] {
-        adapter
-            .deliver("pull_request", "id", &pr(action, "feature", merged))
-            .await
-            .unwrap();
+    let suffixed = "ws/gh/acme/app/issue/42/2";
+    for (event, payload, key, how) in [
+        (
+            "pull_request",
+            pr("closed", suffixed, true),
+            "gh:acme%2Fapp:issue:42",
+            "Pull request #5 was merged",
+        ),
+        (
+            "pull_request",
+            pr("closed", "ws/jira/PROJ-123", false),
+            "jira:PROJ-123",
+            "Pull request #5 was closed without merging",
+        ),
+        (
+            "pull_request",
+            pr("closed", "feature", true),
+            "gh:acme%2Fapp:pr:5",
+            "Pull request #5 was merged",
+        ),
+        (
+            "issues",
+            issue("closed"),
+            "gh:acme%2Fapp:issue:42",
+            "Issue #42 was closed",
+        ),
+    ] {
+        state.calls.lock().unwrap().clear();
+        adapter.deliver(event, "id", &payload).await.unwrap();
+        let calls = state.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "{how}");
+        assert_eq!(calls[0].method, Method::POST);
+        assert!(calls[0].path.ends_with(&format!("/{key}/messages")));
+        let text = calls[0].body["text"].as_str().unwrap();
+        assert!(text.contains(how), "{text}");
+        assert!(text.contains("touch \"$WORKSPACE_DONE_FILE\""));
     }
-    let calls = state.calls.lock().unwrap();
-    assert_eq!(calls.len(), 4);
-    assert_eq!(calls[0].method, Method::POST);
-    assert!(calls[0].path.ends_with("/gh:acme%2Fapp:pr:5"));
-    assert!(calls[2..]
-        .iter()
-        .all(|c| c.method == Method::DELETE && c.path.ends_with("/gh:acme%2Fapp:pr:5")));
 }
 
 #[tokio::test]
-async fn pr_events_start_all_sources_and_termination_is_not_a_turn() {
+async fn closing_events_for_a_missing_workspace_are_dropped() {
+    let (api, _) = upstream(|_| (StatusCode::NOT_FOUND, json!({}))).await;
+    let adapter = integration(&api.url, config(raw_config()));
+    adapter
+        .deliver("pull_request", "id", &pr("closed", "feature", true))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_pr_merged_by_the_apps_own_auto_merge_still_reaches_the_workspace() {
+    let (api, state) = upstream(workspaces_success).await;
+    let adapter = integration(&api.url, config(raw_config()));
+    let mut merged = pr("closed", "ws/gh/acme/app/issue/42", true);
+    merged["sender"] = json!({"login":"test-agent[bot]"});
+    adapter
+        .deliver("pull_request", "id", &merged)
+        .await
+        .unwrap();
+    assert_eq!(state.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn pr_events_start_all_sources() {
     let (api, state) = upstream(workspaces_success).await;
     let adapter = integration(&api.url, config(raw_config()));
     for (event, action, branch) in [
         ("pull_request", "opened", "ws/gh/acme/app/issue/42/2"),
         ("pull_request", "synchronize", "ws/jira/PROJ-123"),
-        ("pull_request", "closed", "ws/mcp/item"),
+        ("pull_request", "opened", "feature"),
         ("pull_request_review", "submitted", "ws/mcp/item/2"),
         ("pull_request_review_comment", "created", "ws/mcp/item"),
     ] {
@@ -359,29 +406,13 @@ async fn pr_events_start_all_sources_and_termination_is_not_a_turn() {
             .await
             .unwrap();
     }
-    adapter
-        .deliver("issues", "id", &issue("closed"))
-        .await
-        .unwrap();
-    adapter
-        .deliver(
-            "pull_request",
-            "id",
-            &pr("closed", "ws/jira/PROJ-123/2", true),
-        )
-        .await
-        .unwrap();
     let calls = state.calls.lock().unwrap();
-    assert_eq!(calls.len(), 12);
-    assert!(calls[..10].iter().all(|c| c.method == Method::POST));
-    assert_eq!(calls[10].method, Method::DELETE);
-    assert!(calls[10].path.ends_with("/gh:acme%2Fapp:issue:42"));
-    assert_eq!(calls[11].method, Method::DELETE);
-    assert!(calls[11].path.ends_with("/jira:PROJ-123"));
+    assert_eq!(calls.len(), 10);
+    assert!(calls.iter().all(|c| c.method == Method::POST));
 }
 
 #[tokio::test]
-async fn termination_only_events_do_not_apply_message_text_size_limit() {
+async fn closing_events_do_not_apply_message_text_size_limit() {
     let (api, state) = upstream(workspaces_success).await;
     let adapter = integration(&api.url, config(raw_config()));
     let mut closed = issue("closed");
@@ -396,9 +427,7 @@ async fn termination_only_events_do_not_apply_message_text_size_limit() {
         .deliver("pull_request", "merged-id", &merged)
         .await
         .unwrap();
-    let calls = state.calls.lock().unwrap();
-    assert_eq!(calls.len(), 2);
-    assert!(calls.iter().all(|call| call.method == Method::DELETE));
+    assert_eq!(state.calls.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

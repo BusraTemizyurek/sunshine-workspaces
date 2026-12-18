@@ -374,8 +374,15 @@ impl Message {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MessageResult {
-    Answer { answer: String },
-    Error { error: String },
+    Answer {
+        answer: String,
+        /// The agent is finished with the workspace: end it once nothing is queued.
+        #[serde(default)]
+        done: bool,
+    },
+    Error {
+        error: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

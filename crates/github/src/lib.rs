@@ -116,6 +116,34 @@ async fn webhook(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Tells the agent its item closed and how to end the workspace. Without the
+/// payload, whose size must not keep a finished workspace alive.
+fn closing_text(event: &str, repo: &str, payload: &Value) -> String {
+    let (kind, item) = match event {
+        "pull_request" => ("Pull request", payload.get("pull_request")),
+        _ => ("Issue", payload.get("issue")),
+    };
+    let field = |name: &str| item.and_then(|i| i.get(name));
+    let text = |name: &str| field(name).and_then(Value::as_str).unwrap_or("");
+    let how = match (event, field("merged").and_then(Value::as_bool)) {
+        ("pull_request", Some(true)) => "was merged",
+        ("pull_request", _) => "was closed without merging",
+        _ => "was closed",
+    };
+    format!(
+        "GitHub event: {event}.closed\nRepository: {repo}\n{kind} #{} {how}: {} {}\n\n\
+         Decide whether this workspace is finished; nothing else ends it. Check every pull request \
+         of this work item (head branch $WORKSPACE_BRANCH or $WORKSPACE_BRANCH/<suffix>), in every \
+         repository you opened one in.\n\
+         - One is still open, or you couldn't check: leave the workspace running and end your turn.\n\
+         - All are merged or closed and no work is left: run `touch \"$WORKSPACE_DONE_FILE\"` and end \
+         your turn. The workspace is then terminated.",
+        field("number").and_then(Value::as_u64).unwrap_or_default(),
+        text("title"),
+        text("html_url"),
+    )
+}
+
 impl Integration {
     pub async fn deliver(&self, event: &str, delivery: &str, payload: &Value) -> Result<()> {
         let Some(name) = payload
@@ -127,11 +155,16 @@ impl Integration {
         let Some(repo) = self.config.repo(name) else {
             return Ok(());
         };
+        let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
+        let closing = routing::is_closing(event, action);
         let bot = format!("{}[bot]", self.config.app.slug);
-        if payload
-            .pointer("/sender/login")
-            .and_then(Value::as_str)
-            .is_some_and(|login| login.eq_ignore_ascii_case(&bot))
+        // The app's own events would loop, except an item closing: that happens
+        // once, and the app is the sender when its auto-merge merges the PR.
+        if !closing
+            && payload
+                .pointer("/sender/login")
+                .and_then(Value::as_str)
+                .is_some_and(|login| login.eq_ignore_ascii_case(&bot))
         {
             return Ok(());
         }
@@ -139,37 +172,29 @@ impl Integration {
         if routes.is_empty() {
             return Ok(());
         }
-        let text = if routes.iter().any(|route| !route.terminate) {
-            let text = format!(
-                "GitHub event: {event}.{}\nRepository: {name}\nWork on and push $WORKSPACE_BRANCH (or a branch suffixed with /<suffix>); use that head branch when opening PRs so later events return to this workspace.\n\n{}",
-                payload.get("action").and_then(Value::as_str).unwrap_or(""),
-                serde_json::to_string(payload).map_err(|_| Error::Invalid("invalid event payload"))?
-            );
-            if text.encode_utf16().count() > 100_000 {
-                return Err(Error::TooLarge);
-            }
-            text
+        let text = if closing {
+            closing_text(event, name, payload)
         } else {
-            String::new()
+            format!(
+                "GitHub event: {event}.{action}\nRepository: {name}\nWork on and push $WORKSPACE_BRANCH (or a branch suffixed with /<suffix>); use that head branch when opening PRs so later events return to this workspace.\n\n{}",
+                serde_json::to_string(payload).map_err(|_| Error::Invalid("invalid event payload"))?
+            )
         };
+        if text.encode_utf16().count() > 100_000 {
+            return Err(Error::TooLarge);
+        }
         for route in routes {
-            if route.terminate {
-                self.workspaces
-                    .terminate(&repo.namespace, &route.key)
-                    .await?;
-            } else {
-                self.workspaces
-                    .deliver(
-                        &repo.namespace,
-                        &route.key,
-                        route
-                            .start
-                            .then(|| repo.instructions(self.config.instructions.as_deref())),
-                        delivery,
-                        &text,
-                    )
-                    .await?;
-            }
+            self.workspaces
+                .deliver(
+                    &repo.namespace,
+                    &route.key,
+                    route
+                        .start
+                        .then(|| repo.instructions(self.config.instructions.as_deref())),
+                    delivery,
+                    &text,
+                )
+                .await?;
         }
         Ok(())
     }

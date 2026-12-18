@@ -50,9 +50,10 @@ matching is case-insensitive.
 
 ## Routing and delivery
 
-Every routed event creates its workspace if missing, then delivers. Events
-sent by the App itself (`sender.login` is `<app-slug>[bot]`) are ignored to
-avoid loops.
+Every routed event except a closing one creates its workspace if missing, then
+delivers. Events sent by the App itself (`sender.login` is `<app-slug>[bot]`) are
+ignored to avoid loops, except closing ones: the App is the sender when its
+auto-merge merges a PR.
 
 Issue `opened`/`labeled`/`closed` and issue comments route to
 `gh:<owner/repo>:issue:<number>`. Other issue actions are ignored.
@@ -72,19 +73,19 @@ fork workflows), the adapter queries the run's head SHA's associated PRs, with
 pagination. It never routes by `head_branch` alone, which can be ambiguous.
 Multiple PRs for the same workspace are deduplicated.
 
-`issues.closed`, merged `pull_request.closed`, and any closed PR on its own
-`pr:` workspace terminate via DELETE; they never create a workspace, and missing
-workspaces are dropped. Merged PRs are terminated rather than enqueuing a turn
-that would immediately be cancelled. Unmerged closed `ws/` PRs are ordinary
-forwarded events (the issue workspace may open another PR). Other terminating/terminated workspace message conflicts are dropped.
+`issues.closed` and `pull_request.closed`, merged or not, are closing events. The
+adapter never terminates a workspace: it sends a message saying what closed, and
+the agent checks the work item's other PRs and ends the workspace itself by
+creating `$WORKSPACE_DONE_FILE`. Closing events never create a workspace; missing
+and terminated ones drop them.
 The GitHub delivery ID is the message `idempotencyKey`; original JSON, event
 type and action are in message text. Redelivery safety is the service's durable
 per-workspace deduplication, not local adapter state.
 
 The webhook body limit is 128 KiB to fit the service's 100,000-character message
 limit (UTF-16 code units) in typical cases; oversized resulting messages return 413 instead of
-silently truncating payloads. Termination-only events do not generate message
-text and are not subject to the message text limit. Invalid/missing signature or delivery/event headers
+silently truncating payloads. Closing events carry a short
+summary instead of the payload, so its size never blocks them. Invalid/missing signature or delivery/event headers
 are rejected. Unconfigured repos and unsupported events are acknowledged and
 ignored. Upstream failures return 502 and are logged without bodies or secrets;
 configure monitoring and redeliver failed deliveries in GitHub (the adapter does

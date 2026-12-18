@@ -148,8 +148,8 @@ Boxes call `/internal/v1/namespaces/{ns}/workspaces/{key}/…` with
   so every turn's events follow its marker.
 - `POST messages/{id}/heartbeat` (every 30 s while a turn runs) sets the
   message's `heartbeatAt` (claiming sets it too); `409` if it is not running.
-- `POST messages/{id}/result` with `{answer}` or `{error}` marks it `done` or
-  `failed`. Posting the same result again returns `200` (the host retries
+- `POST messages/{id}/result` with `{answer, done?}` or `{error}` marks it `done` or
+  `failed`. `done: true` ends the workspace (see "Ending a workspace from a turn"). Posting the same result again returns `200` (the host retries
   after a lost reply); any other result for a finished message, e.g. one
   already failed as lost, returns `409`.
 - `GET messages/{id}/github-token` returns `{token, expiresAt, copilot}`, a fresh
@@ -215,6 +215,20 @@ every namespace's `init` and the agent's cwd. The image sets the agent paths
 created before this layout keep their own image's env and host, so they keep
 the old `/work/.copilot`, `/work/.claude-config` and `/work/.ws` until they are
 recreated; nothing migrates.
+
+## Ending a workspace from a turn
+
+Every agent turn receives `WORKSPACE_DONE_FILE`, a path in the temp dir named
+after the message. An agent that is finished with its workspace creates that
+file and ends its turn. The agent has no credential for this: the host, which
+holds the box token, sees the file and adds `done: true` to the turn's result.
+A failed turn never does.
+
+The service stores the answer and sets `expiresAt` to now; the next expiry sweep
+(`WORKSPACES_SWEEP_INTERVAL_MS`, 60 s) terminates the workspace. Going through
+the sweep rather than terminating in the request means the box isn't destroyed
+while it waits for the reply, a workspace with queued messages is skipped, and
+any later activity puts it back on its TTL. The next turn then has to ask again.
 
 ## Init command
 

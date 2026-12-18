@@ -18,7 +18,10 @@ async fn setup() -> (Core, ManualClock) {
 }
 
 fn answer(a: &str) -> MessageResult {
-    MessageResult::Answer { answer: a.into() }
+    MessageResult::Answer {
+        answer: a.into(),
+        done: false,
+    }
 }
 
 #[tokio::test]

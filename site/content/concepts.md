@@ -102,6 +102,7 @@ Messages run while the workspace is `ready`. A failed box operation records an `
 - **Hibernate.** A ready workspace with no activity for the namespace's `idleTimeout` (15 minutes by default; `0` or `"never"` turns it off) is hibernated by the reaper. `POST …/hibernate` does it on demand. It is refused (`409`) while a message is queued or running, while `init` is pending or running, and for box types that can't snapshot.
 - **Resume.** Posting a message to a hibernated workspace queues it and resumes the box in the background. `POST …/resume` does it on demand. The agent's conversation and files survive the cycle.
 - **Expire.** A sweep every minute (`WORKSPACES_SWEEP_INTERVAL_MS`) terminates workspaces past `expiresAt`, skipping those with work in flight until a later pass. The same sweep removes terminated workspaces (record, messages and logs) once retention ends (`WORKSPACES_RETENTION_MS`, 30 days); that is the only way records are deleted.
+- **Done.** An agent that is finished creates the file `$WORKSPACE_DONE_FILE` during a turn; the workspace then expires right away, unless more messages are queued.
 - **Terminate.** `DELETE …/{key}` cancels the running turn and queued messages (`cancelled`), destroys the box and its snapshots, and leaves the workspace `terminated` with its history readable. It can't be resumed; new messages and `create` on the same key get `409`. `503` if the box runtime is unavailable.
 
 Transitions stuck for 5 minutes are retried by the reaper, which runs every 30 seconds (`WORKSPACES_REAPER_INTERVAL_MS`).

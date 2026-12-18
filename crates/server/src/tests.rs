@@ -593,11 +593,20 @@ async fn queues_claims_and_completes_messages_in_order() {
         &s.agent("GET", "/messages/next", None).await.json(),
         &json!({"id": id}),
     );
+    for bad in [
+        json!({"answer": "hi", "done": "yes"}),
+        json!({"error": "x", "done": true}),
+    ] {
+        let r = s
+            .agent("POST", &format!("/messages/{id}/result"), Some(bad))
+            .await;
+        assert_eq!(r.status, 400);
+    }
     let done = s
         .agent(
             "POST",
             &format!("/messages/{id}/result"),
-            Some(json!({"answer": "hi"})),
+            Some(json!({"answer": "hi", "done": false})),
         )
         .await;
     assert_eq!(done.status, 200);

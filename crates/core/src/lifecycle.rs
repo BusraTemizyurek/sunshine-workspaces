@@ -51,6 +51,28 @@ pub(crate) async fn touch(
     ns: &str,
     key: &str,
 ) -> CoreResult<Option<StoredWorkspace>> {
+    touch_until(store, now, ns, key, false).await
+}
+
+/// Like [`touch`], but expires the workspace now, so the next expiry sweep ends
+/// it. Any later activity takes that back, and the sweep skips a workspace with
+/// unfinished messages.
+pub(crate) async fn expire_now(
+    store: &Store,
+    now: &Clock,
+    ns: &str,
+    key: &str,
+) -> CoreResult<Option<StoredWorkspace>> {
+    touch_until(store, now, ns, key, true).await
+}
+
+async fn touch_until(
+    store: &Store,
+    now: &Clock,
+    ns: &str,
+    key: &str,
+    expire: bool,
+) -> CoreResult<Option<StoredWorkspace>> {
     loop {
         let Some(current) = store.get_workspace(ns, key).await? else {
             return Ok(None);
@@ -60,7 +82,11 @@ pub(crate) async fn touch(
         }
         let at = iso(now());
         let mut next = current.value.clone();
-        next.expires_at = expires_at(&at, &next.ttl);
+        next.expires_at = if expire {
+            at.clone()
+        } else {
+            expires_at(&at, &next.ttl)
+        };
         next.last_active_at = at;
         if store.update_workspace(ns, &next, &current.etag).await? {
             return Ok(Some(next));

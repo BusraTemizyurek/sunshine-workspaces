@@ -65,7 +65,7 @@ Skip events that need nothing.
 | `pull_request.synchronize` | Nothing unless asked. |
 | `pull_request_review.submitted`, `pull_request_review_comment.created` | Address each comment, push, reply in the thread, resolve threads you fixed. |
 | `workflow_run.completed` (failure) | Inspect failing logs (`gh run view <id> --log-failed`), fix, push. |
-| `pull_request.closed`, `issues.closed` | Stop; nothing to do. |
+| `pull_request.closed`, `issues.closed` | Check every PR of this work item (`gh pr list --state open --json url,headRefName`, heads `$WORKSPACE_BRANCH` or `$WORKSPACE_BRANCH/...`). One still open, or unsure: just end your turn. All merged or closed and no work left: `touch "$WORKSPACE_DONE_FILE"`, then end your turn; the workspace is terminated. |
 
 Use `gh` to read issues, PRs, reviews and runs, and to reply.
 

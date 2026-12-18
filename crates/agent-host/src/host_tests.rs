@@ -1296,3 +1296,50 @@ async fn keeps_its_state_out_of_the_work_dir() {
     assert!(!s.home.join(".ws").exists());
     assert!(s.home.join("mine").exists());
 }
+
+#[tokio::test]
+async fn reports_done_only_for_the_turn_whose_agent_created_the_done_file() {
+    let s = setup(
+        "done-file",
+        vec![
+            message("done-1", "end"),
+            ok(json!({})),
+            message("done-2", "go on"),
+            ok(json!({})),
+        ],
+        Some(r#"[ "$1" = end ] && touch "$WORKSPACE_DONE_FILE"; echo ok"#),
+        Extra::default(),
+    )
+    .await;
+    assert!(s.host.step().await);
+    assert!(s.host.step().await);
+    let results: Vec<Value> = s
+        .svc
+        .calls()
+        .iter()
+        .filter(|c| c.url.ends_with("/result"))
+        .map(|c| serde_json::from_str(&c.body).unwrap())
+        .collect();
+    let _ = std::fs::remove_file(std::env::temp_dir().join("workspace-done-done-1"));
+    assert_eq!(
+        results,
+        [
+            json!({"answer": "ok\n", "done": true}),
+            json!({"answer": "ok\n"}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_turn_never_ends_the_workspace() {
+    let s = setup(
+        "done-failed",
+        vec![message("done-3", "x"), ok(json!({}))],
+        Some(r#"touch "$WORKSPACE_DONE_FILE"; exit 3"#),
+        Extra::default(),
+    )
+    .await;
+    assert!(s.host.step().await);
+    let _ = std::fs::remove_file(std::env::temp_dir().join("workspace-done-done-3"));
+    assert!(s.svc.result().get("done").is_none());
+}

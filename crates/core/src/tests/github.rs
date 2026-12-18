@@ -418,6 +418,7 @@ async fn revokes_tokens_when_message_finishes() {
             &e.id,
             &MessageResult::Answer {
                 answer: "ok".into(),
+                done: false,
             },
         )
         .await

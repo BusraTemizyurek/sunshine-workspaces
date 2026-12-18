@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use ws_store::js::stringify;
 
-use crate::lifecycle::touch;
+use crate::lifecycle::{expire_now, touch};
 use crate::redact::redact_line;
 use crate::store::{Store, Versioned, WorkspaceListOptions};
 use crate::time::{iso, parse_f, Clock};
@@ -755,7 +755,7 @@ impl Messages {
         let e = &existing.value;
         // A retried post of the same result (e.g. the first reply was lost) succeeds again.
         let same = match result {
-            MessageResult::Answer { answer } => {
+            MessageResult::Answer { answer, .. } => {
                 e.status == MessageStatus::Done && e.answer.as_ref() == Some(answer)
             }
             MessageResult::Error { error } => {
@@ -773,7 +773,7 @@ impl Messages {
         }
         let mut m = existing.value.clone();
         match result {
-            MessageResult::Answer { answer } => {
+            MessageResult::Answer { answer, .. } => {
                 m.status = MessageStatus::Done;
                 m.answer = Some(answer.clone());
             }
@@ -794,7 +794,11 @@ impl Messages {
                 format!("Message '{id}' was modified concurrently"),
             );
         }
-        touch(self.store(), &self.0.now, ns, key).await?;
+        if matches!(result, MessageResult::Answer { done: true, .. }) {
+            expire_now(self.store(), &self.0.now, ns, key).await?;
+        } else {
+            touch(self.store(), &self.0.now, ns, key).await?;
+        }
         self.finished(ns, key, &m, &events);
         Ok(m.wire())
     }

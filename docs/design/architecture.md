@@ -19,8 +19,8 @@ Adapters between a source system and Workspaces. One per source.
   **message** (prompt + event payload).
 - Subscribe to the workspace's output and post results back (PR comment, work
   item update).
-- Decide workspace lifetime from source signals (e.g. terminate when the PR
-  closes).
+- Forward signals that a work item may be over (e.g. its PR closed); the agent
+  decides whether to end its workspace.
 
 **MCP** is just another source: an MCP server exposes Workspaces as tools
 (e.g. `create_workspace`, `send_message`, `get_output`) so any MCP client or

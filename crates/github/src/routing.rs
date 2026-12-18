@@ -35,8 +35,8 @@ pub fn branch_key(branch: &str) -> Option<String> {
 
 pub(crate) struct Route {
     pub key: String,
+    /// Creates the workspace when it is missing.
     pub start: bool,
-    pub terminate: bool,
 }
 
 /// A `ws/` head routes to its branch's workspace; any other PR gets its own.
@@ -44,14 +44,9 @@ fn pr_key(repo: &Repo, n: u64, head: &str) -> String {
     branch_key(head).unwrap_or_else(|| format!("gh:{}:pr:{n}", repo.repo))
 }
 
-fn pr_route(repo: &Repo, n: u64, head: &str, closed: bool, merged: bool) -> Route {
-    let own = branch_key(head).is_none();
-    Route {
-        key: pr_key(repo, n, head),
-        start: true,
-        // A ws/ branch belongs to an issue workspace that may open another PR.
-        terminate: merged || (closed && own),
-    }
+/// The item is over. Its workspace hears about it and decides whether to end.
+pub(crate) fn is_closing(event: &str, action: &str) -> bool {
+    matches!((event, action), ("issues" | "pull_request", "closed"))
 }
 
 fn number(payload: &Value, pointer: &str) -> Result<u64> {
@@ -75,12 +70,14 @@ pub(crate) async fn routes(
             if event == "issue_comment" && payload.pointer("/issue/pull_request").is_some() {
                 let token = integration.github.token(&repo.repo).await?;
                 let head = integration.github.head_ref(&repo.repo, n, &token).await?;
-                return Ok(vec![pr_route(repo, n, &head, false, false)]);
+                return Ok(vec![Route {
+                    key: pr_key(repo, n, &head),
+                    start: true,
+                }]);
             }
             Ok(vec![Route {
                 key: format!("gh:{}:issue:{n}", repo.repo),
-                start: true,
-                terminate: event == "issues" && action == "closed",
+                start: !is_closing(event, action),
             }])
         }
         ("pull_request", "opened" | "synchronize" | "closed")
@@ -91,13 +88,10 @@ pub(crate) async fn routes(
                 .pointer("/pull_request/head/ref")
                 .and_then(Value::as_str)
                 .ok_or(Error::Invalid("missing PR head ref"))?;
-            let closed = event == "pull_request" && action == "closed";
-            let merged = closed
-                && payload
-                    .pointer("/pull_request/merged")
-                    .and_then(Value::as_bool)
-                    == Some(true);
-            Ok(vec![pr_route(repo, n, head, closed, merged)])
+            Ok(vec![Route {
+                key: pr_key(repo, n, head),
+                start: !is_closing(event, action),
+            }])
         }
         ("workflow_run", "completed")
             if payload
@@ -131,11 +125,7 @@ pub(crate) async fn routes(
             }
             Ok(keys
                 .into_iter()
-                .map(|key| Route {
-                    key,
-                    start: true,
-                    terminate: false,
-                })
+                .map(|key| Route { key, start: true })
                 .collect())
         }
         _ => Ok(Vec::new()),

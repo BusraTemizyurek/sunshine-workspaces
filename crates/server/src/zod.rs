@@ -583,24 +583,29 @@ pub fn session_events(body: &Value) -> Result<Vec<String>, Issues> {
     }
 }
 
-/// `MessageResult`: `{answer}` or `{error}`, strictly.
+/// `MessageResult`: `{answer, done?}` or `{error}`, strictly.
 pub fn message_result(body: &Value) -> Result<ws_core::types::MessageResult, Issues> {
-    let branch = |name: &str| {
+    let done = body.get("done");
+    let branch = |name: &str, known: &[&str]| {
         let mut issues = Issues::default();
         let mut out = None;
         if let Some(map) = object(&mut issues, body, &root()) {
             out = Str::default().value(&mut issues, map.get(name), &field(name));
-            unrecognized(&mut issues, map, &[name], &root());
+            if known.contains(&"done") && done.is_some_and(|d| !d.is_boolean()) {
+                invalid_type(&mut issues, "boolean", &field("done"), done);
+            }
+            unrecognized(&mut issues, map, known, &root());
         }
         (out, issues)
     };
-    let (answer, a) = branch("answer");
+    let (answer, a) = branch("answer", &["answer", "done"]);
     if a.is_empty() {
         return Ok(ws_core::types::MessageResult::Answer {
             answer: answer.unwrap_or_default(),
+            done: done.and_then(Value::as_bool).unwrap_or(false),
         });
     }
-    let (error, e) = branch("error");
+    let (error, e) = branch("error", &["error"]);
     if e.is_empty() {
         return Ok(ws_core::types::MessageResult::Error {
             error: error.unwrap_or_default(),

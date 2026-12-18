@@ -126,18 +126,6 @@ impl Workspaces {
             status => Err(unexpected("post message", status)),
         }
     }
-
-    pub async fn terminate(&self, namespace: &str, key: &str) -> Result<()> {
-        let response = send(
-            self.request(Method::DELETE, namespace, key, false),
-            "terminate workspace",
-        )
-        .await?;
-        match response.status() {
-            StatusCode::OK | StatusCode::NOT_FOUND | StatusCode::CONFLICT => Ok(()),
-            status => Err(unexpected("terminate workspace", status)),
-        }
-    }
 }
 
 pub struct Github {

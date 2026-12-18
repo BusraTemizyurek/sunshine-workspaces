@@ -1215,6 +1215,9 @@ impl AgentHost {
         };
 
         let credentials = self.0.credentials_root.join(&id);
+        // The agent creates it to end the workspace. Named per message, so a
+        // leftover can't end a later turn's.
+        let done_file = std::env::temp_dir().join(format!("workspace-done-{id}"));
         let refresh = Stop::default();
         let token_path = format!("/messages/{}/github-token", encode(&id));
         let copilot = self.0.opts.agent == Agent::Copilot;
@@ -1228,6 +1231,10 @@ impl AgentHost {
                     env.push((
                         "COPILOT_TASK_WAIT_TIMEOUT_SECONDS".into(),
                         Some(ttl_seconds.to_string()),
+                    ));
+                    env.push((
+                        "WORKSPACE_DONE_FILE".into(),
+                        Some(done_file.to_string_lossy().into_owned()),
                     ));
                     let text = match instructions.as_deref() {
                         Some(i) if !self.session_started() => format!("{i}\n\n{text}"),
@@ -1255,7 +1262,13 @@ impl AgentHost {
         let _ = shipper.await;
         self.retry("events", || self.ship_events()).await;
         let result = if outcome.exit_code == 0 {
-            json!({"answer": outcome.stdout})
+            let mut result = json!({"answer": outcome.stdout});
+            // Only its existence counts; the agent owns it, so never follow or read it.
+            if done_file.symlink_metadata().is_ok() {
+                self.log(&format!("message {id}: the agent ended the workspace"));
+                result["done"] = json!(true);
+            }
+            result
         } else {
             // Some CLIs (Claude Code) print why they failed on stdout.
             let detail = if outcome.stderr.trim().is_empty() {

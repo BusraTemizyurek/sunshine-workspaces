@@ -36,16 +36,17 @@ webhook → integration (verify signature, filter, compute key)
         → Workspaces API by (namespace, key)
 ```
 
-| Workspace | Routed event | Terminating event |
+| Workspace | Routed event | Closing event |
 | --- | --- | --- |
 | missing | create, then message | drop |
-| terminated | drop (`409`) | drop |
-| exists | message | terminate |
+| terminated | drop (`409`) | drop (`409`) |
+| exists | message | message: "is this finished?" |
 
 Every routed GitHub event creates the workspace if missing, then delivers. A
 `ws/*` head ref routes PR events to the workspace the branch encodes; any other
 PR gets its own workspace `gh:<owner/repo>:pr:<number>`. Events sent by the
-App's own bot are ignored.
+App's own bot are ignored, except closing events: with auto-merge the bot itself
+is the sender of the merge.
 
 A message is queued; Workspaces resumes the box if needed and runs the turn.
 The webhook delivery id is the message `idempotencyKey`, so redeliveries are
@@ -64,16 +65,25 @@ Hard-coded per integration, not configurable.
 - **GitHub**: `issue_comment.created`; `pull_request` `opened`,
   `synchronize`, `closed`; `pull_request_review.submitted`;
   `pull_request_review_comment.created`; `workflow_run.completed` (failures
-  only); `issues` `opened`, `labeled`, `closed`. `issues.closed`, a merged PR,
-  or closing a PR on its own `pr:` workspace terminates the workspace.
+  only); `issues` `opened`, `labeled`, `closed`. `issues.closed` and
+  `pull_request.closed` (merged or not) are the closing events.
 - **Jira**: `issue.created`, `comment.created`, `issue.updated`.
 
 ## Ending
 
-A workspace ends (terminate) only on issue closed, PR merged (or closed, for a
-`pr:` workspace), or a manual terminate. Unassigning is ignored: a later event
-would start it again anyway. To stop, close the item, terminate the
-workspace, or tell the agent.
+The agent ends its own workspace; an integration never terminates one. A work
+item can have several PRs, also across repositories, and `Fixes #n` closes the
+issue when the first one merges, so no single event means the work is over.
+
+A closing event is delivered as a message that says what closed and asks the
+agent to check every PR of the item. If one is still open, or it can't tell, it
+leaves the workspace running. Otherwise it creates `$WORKSPACE_DONE_FILE` and
+ends its turn, and the workspace is terminated once no message is queued (see
+[Ending a workspace from a turn](workspaces-internal.md#ending-a-workspace-from-a-turn)).
+
+If the agent never does, the workspace expires after its TTL. A manual terminate
+works at any time. Unassigning is ignored: a later event would start it again
+anyway.
 
 ## Reporting back
 

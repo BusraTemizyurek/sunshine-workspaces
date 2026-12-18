@@ -284,6 +284,8 @@ export type MessageList = z.infer<typeof MessageList>;
 export const MessageResult = z.union([
   z.strictObject({
     answer: z.string(),
+    /** The agent is finished with the workspace; it ends once nothing is queued. */
+    done: z.boolean().optional(),
   }),
   z.strictObject({
     error: z.string(),
