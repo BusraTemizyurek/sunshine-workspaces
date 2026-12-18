@@ -11,6 +11,8 @@ name: CI
 #   manifest -> upstream main/tags: tags the multi-arch index in GHCR.
 #   release  -> upstream main/tags, after tests and images: tag + GitHub
 #               Release with the same binaries.
+#   ci-passed -> single required status check: fails unless every PR job
+#               above succeeded.
 # Every push to main is a release: the highest v0.x.y tag with patch+1
 # (v0.1.0 if none). A manually pushed v0.N.0 tag (minor bump) releases itself.
 
@@ -311,3 +313,19 @@ jobs:
           prerelease=()
           [[ "$TAG" == *-* ]] && prerelease=(--prerelease)
           gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag "${prerelease[@]}"
+
+  # The one check branch protection requires. `always()` keeps it from being
+  # skipped (a skipped required check counts as passing) when a dependency fails.
+  ci-passed:
+    if: always()
+    needs: [web, version, rust, binaries, image]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check required jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do
+            [[ "$r" == "success" ]] || { echo "::error::a required job ended as $r"; exit 1; }
+          done
